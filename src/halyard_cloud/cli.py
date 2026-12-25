@@ -51,23 +51,28 @@ def status(conn: psycopg.Connection) -> str:
     """What each sender has sent, one line a sender."""
     rows = conn.execute(
         """
-        SELECT identity, coalesce(lines, 0), coalesce(records, 0), coalesce(unreadable, 0), last, name
+        SELECT identity, coalesce(lines, 0), coalesce(records, 0), coalesce(unreadable, 0), coalesce(no_time, 0),
+            last, name
         FROM senders
         LEFT JOIN (SELECT sender, count(*) AS lines, max(arrived_at) AS last FROM log GROUP BY sender) AS a
             ON a.sender = identity
-        LEFT JOIN (SELECT sender, count(*) AS records FROM records GROUP BY sender) AS b ON b.sender = identity
+        LEFT JOIN (
+            SELECT sender, count(*) AS records, count(*) FILTER (WHERE time IS NULL) AS no_time
+            FROM records GROUP BY sender
+        ) AS b ON b.sender = identity
         LEFT JOIN (SELECT sender, count(*) AS unreadable FROM unreadable GROUP BY sender) AS c ON c.sender = identity
         ORDER BY identity
         """
     ).fetchall()
-    table = [("SENDER", "LINES", "RECORDS", "UNREADABLE", "LAST ARRIVAL", "NAME")]
-    for identity, lines, count, unreadable, last, name in rows:
+    table = [("SENDER", "LINES", "RECORDS", "UNREADABLE", "NO TIME", "LAST ARRIVAL", "NAME")]
+    for identity, lines, count, unreadable, no_time, last, name in rows:
         when = f"{last.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}" if last else "never"
-        table.append((identity, str(lines), str(count), str(unreadable), when, name))
-    widths = [max(len(row[column]) for row in table) for column in range(5)]
+        table.append((identity, str(lines), str(count), str(unreadable), str(no_time), when, name))
+    widths = [max(len(row[column]) for row in table) for column in range(6)]
     return "\n".join(
-        f"{a:<{widths[0]}}  {b:>{widths[1]}}  {c:>{widths[2]}}  {d:>{widths[3]}}  {e:<{widths[4]}}  {f}"
-        for a, b, c, d, e, f in table
+        f"{a:<{widths[0]}}  {b:>{widths[1]}}  {c:>{widths[2]}}  {d:>{widths[3]}}  {e:>{widths[4]}}"
+        f"  {f:<{widths[5]}}  {g}"
+        for a, b, c, d, e, f, g in table
     )
 
 
@@ -120,7 +125,11 @@ def main(argv: list[str] | None = None) -> int:
         help="no longer leave out what was left out in the same words; may be given more than once",
     )
     commands.add_parser(
-        "status", help="for each sender: lines in the log, records, lines that are no record, and the last arrival"
+        "status",
+        help=(
+            "for each sender: lines in the log, records, lines that are no record, records with no time,"
+            " and the last arrival"
+        ),
     )
     args = parser.parse_args(argv)
 

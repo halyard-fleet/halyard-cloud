@@ -32,13 +32,14 @@ bootstrap-up-fast:
 
 # The receiver from the code of this checkout, started again when the code
 # changes, until Ctrl-C. It takes the place of the one in a container, which
-# `make bootstrap-up-fast` brings back, and uses the same database.
+# `make bootstrap-up-fast` brings back; the rest of what is installed is started
+# where it is stopped, and is the same.
 #
 # Compose reads the passwords, as it does for the rest, and the receiver is
 # given its own only.
 port = 8765
 dev-api:
-	docker compose up -d --wait --no-build --no-recreate db
+	docker compose up -d --wait --no-build --no-recreate db follower
 	docker compose stop receiver
 	HALYARD_CLOUD_RECEIVER_DATABASE_URL="postgresql://halyard_cloud_receiver@$$(docker compose port db 5432)/halyard_cloud" \
 	PGPASSWORD="$$(docker compose config --environment | sed -n 's/^HALYARD_CLOUD_RECEIVER_PASSWORD=//p')" \

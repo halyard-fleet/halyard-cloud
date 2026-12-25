@@ -151,6 +151,7 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
     install.make("bootstrap-up")
     token, identity = make_sender(install)
     container = install.compose("ps", "-q", "receiver")
+    install.compose("stop")
 
     # A checkout to change the code of, with the passwords in its .env and nowhere else.
     checkout = tmp_path / "checkout"
@@ -194,8 +195,9 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
         )
     try:
         wait_for("the token is refused")
-        # It is there in the container's place, and what it takes goes into the same database.
-        assert install.compose("ps", "-q", "receiver") == ""
+        # It is there in the container's place, with all the rest, and what it takes gets into the table.
+        rest = set(install.compose("config", "--services").split()) - {"receiver"}
+        assert set(install.compose("ps", "--services").split()) == rest
         answer = httpx2.post(url, content=b'{"id":"1"}', headers={"Authorization": f"Bearer {token}"})
         assert answer.json() == {"sender": identity, "kept": 1}
         assert install.status() == {identity: (1, 1, 0)}
