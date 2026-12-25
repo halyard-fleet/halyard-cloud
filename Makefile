@@ -1,5 +1,9 @@
 .PHONY: bootstrap-up boot-up-fast status
 
+# Docker would note the time of each build in the image, which makes it another
+# image every time, and the receiver would be replaced where nothing changed.
+export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
+
 # The one command: whatever is there, all of Cloud is up afterwards and as this
 # checkout has it. It needs Docker and make, and may be run at any time.
 #
