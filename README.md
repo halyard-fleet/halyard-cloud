@@ -102,6 +102,20 @@ none or one that cannot be read, and when the last line arrived, in UTC. A line 
 not read yet, or that is left out, is in the first count only. Which lines are no record is in the
 table `unreadable`, by their ids in `log`.
 
+### Where the token goes
+
+The token is given to the sender's installation. For Beacon, its installation document says where it
+is put. Where one person runs Cloud and another installs Beacon, how the token gets from the one to
+the other is theirs to arrange. It should not go through a channel that keeps it.
+
+### What stands in front of the receiver
+
+Beacon sends to https only, and the receiver speaks plain HTTP. Between the two there has to be
+something that ends the TLS and passes the request on as it came. Cloud does not bring it: the path
+to the receiver is for whoever installs Cloud to choose.
+
+Whatever stands there sees every token. It must not log the `Authorization` header.
+
 ## The request and the answer
 
 ```
@@ -235,4 +249,4 @@ removed afterwards, whether the tests pass or not: containers, volumes and image
 ## Not here yet
 
 Anything that reads the table, the forge, the clone of each repository, any screen, Fleet's records,
-history, running Cloud on a server, and the path between a server and Cloud.
+history, and running Cloud on a server.
