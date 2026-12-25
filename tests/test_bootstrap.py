@@ -274,10 +274,12 @@ def test_the_receiver_and_the_screen_from_a_checkout(tmp_path, install):
         refused("dev-screen", by="dev-screen")
 
         # It is the checkout's code, and a change of it is there without a new start.
+        # Each starts again at a change of either file, and may not see one that is
+        # made while it does, so both are made at once.
         post = '@app.post("/v1/records")'
         change("receiver.py", post, f'@app.get("/v1/records")\ndef changed():\n    return "changed"\n\n\n{post}')
-        api.wait_for("changed")
         change("screen.py", "Every time is in UTC.", "changed too")
+        api.wait_for("changed")
         screen.wait_for("changed too")
 
         api.press_ctrl_c()
