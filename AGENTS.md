@@ -30,6 +30,9 @@ author.
 
 - `make bootstrap-up` is the one command that installs and upgrades. A branch that needs a new step
   of setting up adds it there, and gives nobody a command to run beside it.
+- No target removes data, unless its name says that it does; and no other target calls that one.
+- Every path an image keeps data in is a volume with a name.
+- Ask before adding an image, or another version of one.
 
 ## Changing the schema
 
@@ -40,9 +43,10 @@ author.
 
 ## Checking the work
 
-The tests run against a real PostgreSQL, the one the Compose file brings up:
+The tests bring up a real PostgreSQL, and whole installs, in Compose projects of their own:
 
 ```
-docker compose up -d --wait db
 uv run pytest
 ```
+
+They leave no container, volume or image behind, whether they pass or not.

@@ -6,54 +6,48 @@ changes the schema puts the schema as it was before into tests/earlier, and the
 upgrade from it is shown here.
 """
 
+import json
 import os
+import re
+import shutil
 import subprocess
+import sys
 import time
-from pathlib import Path
 
 import httpx2
 import psycopg
 import pytest
+from project import ROOT, Project
 from test_setup import EARLIER, fill
 
-ROOT = Path(__file__).parent.parent
 # Passwords as a person might choose them, and not the ones for development.
 OWNER, RECEIVER, FOLLOWER = "o'w@n:e/r", 'r%40 $HOME "x"', "f#o\\l=l&o"
 
 
-class Install:
+class Install(Project):
     def __init__(self):
-        self.env = {
-            **os.environ,
-            "COMPOSE_PROJECT_NAME": "halyard-cloud-test",
-            "COMPOSE_FILE": f"{ROOT}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml",
-            "HALYARD_CLOUD_OWNER_PASSWORD": OWNER,
-            "HALYARD_CLOUD_RECEIVER_PASSWORD": RECEIVER,
-            "HALYARD_CLOUD_FOLLOWER_PASSWORD": FOLLOWER,
-        }
-
-    def run(self, *command):
-        done = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=300)
-        assert done.returncode == 0, done.stdout + done.stderr
-        return done
-
-    def compose(self, *arguments):
-        return self.run("docker", "compose", *arguments).stdout.strip()
+        super().__init__(
+            "halyard-cloud-test-install",
+            {
+                "HALYARD_CLOUD_OWNER_PASSWORD": OWNER,
+                "HALYARD_CLOUD_RECEIVER_PASSWORD": RECEIVER,
+                "HALYARD_CLOUD_FOLLOWER_PASSWORD": FOLLOWER,
+            },
+        )
 
     def make(self, target):
         done = self.run("make", target)
         return done.stdout + done.stderr
 
     def owner(self):
-        address = self.compose("port", "db", "5432")
-        host, port = address.split(":")
+        host, port = self.port("db", 5432).split(":")
         return psycopg.connect(
             host=host, port=port, user="halyard_cloud", password=OWNER, dbname="halyard_cloud", autocommit=True
         )
 
     def send(self, token, *lines):
         return httpx2.post(
-            f"http://{self.compose('port', 'receiver', '8765')}/v1/records",
+            f"http://{self.port('receiver', 8765)}/v1/records",
             content=b"\n".join(lines),
             headers={"Authorization": f"Bearer {token}"},
         ).json()
@@ -78,9 +72,11 @@ class Install:
 @pytest.fixture
 def install():
     install = Install()
-    install.compose("down", "-v", "-t", "1")
-    yield install
-    install.compose("down", "-v", "-t", "1")
+    install.take_down()  # What a run that was cut short left.
+    try:
+        yield install
+    finally:
+        install.take_down()
 
 
 def make_sender(install):
@@ -129,14 +125,90 @@ def test_from_nothing_and_again_and_the_fast_one(install):
     # The fast one starts it where it is stopped or gone, and sets nothing up.
     for count, take_down in enumerate(("stop", "down"), start=4):
         install.compose(take_down)
-        assert "The database is up to date." not in install.make("boot-up-fast")
+        assert "The database is up to date." not in install.make("bootstrap-up-fast")
         assert install.send(token, b'{"id":"%d"}' % count) == {"sender": identity, "kept": 1}
         assert install.status() == {identity: (count, count - 1, 1)}
     # What runs is left as it is.
     running = install.containers()
-    install.make("boot-up-fast")
+    install.make("bootstrap-up-fast")
     assert install.containers() == running
 
     logs = install.compose("logs")
     for secret in (OWNER, RECEIVER, FOLLOWER, token.partition(".")[2]):
         assert secret not in logs
+
+
+def test_all_data_is_in_a_volume_with_a_name(install):
+    install.make("bootstrap-up")
+
+    services = {}
+    for container in install.compose("ps", "-a", "-q").split():
+        [about] = json.loads(install.run("docker", "inspect", container).stdout)
+        volumes = {each["Destination"]: each["Name"] for each in about["Mounts"] if each["Type"] == "volume"}
+        services[about["Config"]["Labels"]["com.docker.compose.service"]] = volumes
+        # Every path the image keeps data in is one of them.
+        assert set(about["Config"]["Volumes"] or {}) <= set(volumes)
+    assert services == {
+        "db": {"/var/lib/postgresql": "halyard-cloud-test-install_db"},
+        "receiver": {},
+        "follower": {},
+    }
+
+
+def test_nothing_is_left_behind_where_a_test_fails(tmp_path, install):
+    (tmp_path / "test_red.py").write_text(
+        "from test_bootstrap import install\n"
+        "\n"
+        "def test_red(install):\n"
+        "    install.make('bootstrap-up')\n"
+        "    print('there was:', install.left())\n"
+        "    assert False, 'red on purpose'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(tmp_path)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": f"{ROOT}/tests"},
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode == 1 and "red on purpose" in done.stdout, done.stdout + done.stderr
+    [there_was] = re.findall(r"^there was: (.*)$", done.stdout, re.MULTILINE)
+    for what in ("container", "volume", "network", "image"):
+        assert f"'{what} halyard-cloud-test" in there_was
+    assert install.left() == []
+
+
+@pytest.fixture
+def elsewhere(tmp_path):
+    """A checkout in a folder of another name, with nothing about Cloud in the environment."""
+    folder = tmp_path / "another-name"
+    folder.mkdir()
+    for name in ("compose.yaml", "Dockerfile", "Makefile"):
+        shutil.copy(ROOT / name, folder)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(("HALYARD_CLOUD_", "COMPOSE_"))}
+    (folder / ".env").write_text("HALYARD_CLOUD_PYTHON_IMAGE=registry.example.com/python:pinned\n")
+
+    def compose(*arguments):
+        return subprocess.run(["docker", "compose", *arguments], cwd=folder, env=env, capture_output=True, text=True)
+
+    return compose
+
+
+def test_a_checkout_in_another_folder_is_the_same_install(elsewhere):
+    done = elsewhere("--profile", "*", "config", "--format", "json")
+    assert done.returncode == 0, done.stderr
+    config = json.loads(done.stdout)
+
+    assert config["name"] == "halyard-cloud"
+    assert config["volumes"] == {"db": {"name": "halyard-cloud_db"}}
+    # And the Python it is made from is the one its .env names.
+    assert config["services"]["cloud"]["build"]["args"] == {
+        "HALYARD_CLOUD_PYTHON_IMAGE": "registry.example.com/python:pinned"
+    }
+
+
+def test_the_tests_run_on_the_python_the_image_is_made_from():
+    [image] = re.findall(r"^ARG HALYARD_CLOUD_PYTHON_IMAGE=python:([\d.]+)-slim$", (ROOT / "Dockerfile").read_text(), re.M)
+    pinned = (ROOT / ".python-version").read_text().splitlines()[-1]
+    assert image == pinned == f"{sys.version_info.major}.{sys.version_info.minor}"
