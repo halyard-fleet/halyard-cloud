@@ -36,10 +36,10 @@ jobs:
 
       # Compose does this when it first makes the database. A service starts
       # before the checkout, so here it is a step.
-      - name: Make the receiver's role
+      - name: Make the roles
         run: >-
           docker exec -i ${{ job.services.db.id }}
-          psql -v ON_ERROR_STOP=1 -U halyard_cloud -d halyard_cloud < dev/receiver-role.sql
+          psql -v ON_ERROR_STOP=1 -U halyard_cloud -d halyard_cloud < dev/roles.sql
 
       - name: Install uv
         # The range pyproject.toml gives for uv_build.

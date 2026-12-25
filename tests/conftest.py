@@ -2,7 +2,8 @@
 
 They make a database of their own on it, so nothing a developer keeps in the
 development database is touched. The receiver is always run as the receiver's
-role and the commands as the owner, as they are meant to be.
+role, the follower as the follower's and the commands as the owner, as they are
+meant to be.
 """
 
 import hashlib
@@ -11,12 +12,13 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from halyard_cloud import cli, receiver
+from halyard_cloud import cli, receiver, records
 
-# What compose.yaml and dev/receiver-role.sql set up.
+# What compose.yaml and dev/roles.sql set up.
 SERVER = "127.0.0.1:54320"
 OWNER = f"postgresql://halyard_cloud:halyard_cloud@{SERVER}/"
 RECEIVER = f"postgresql://halyard_cloud_receiver:halyard_cloud_receiver@{SERVER}/"
+FOLLOWER = f"postgresql://halyard_cloud_follower:halyard_cloud_follower@{SERVER}/"
 DATABASE = "halyard_cloud_test"
 
 
@@ -38,11 +40,13 @@ def database():
 
 @pytest.fixture(autouse=True)
 def owner(database, monkeypatch):
-    """The owner's connection, on empty tables, with both programs pointed at them."""
+    """The owner's connection, on empty tables, with the programs pointed at them."""
     monkeypatch.setenv(cli.OWNER_URL, OWNER + DATABASE)
     monkeypatch.setenv(receiver.RECEIVER_URL, RECEIVER + DATABASE)
+    monkeypatch.setenv(records.FOLLOWER_URL, FOLLOWER + DATABASE)
     with psycopg.connect(OWNER + DATABASE, autocommit=True) as conn:
-        conn.execute("TRUNCATE log, senders RESTART IDENTITY")
+        conn.execute("TRUNCATE log, senders, records, left_out RESTART IDENTITY")
+        conn.execute("UPDATE follower SET read_to = 0")
         yield conn
 
 
@@ -50,6 +54,13 @@ def owner(database, monkeypatch):
 def receiver_role(owner):
     """A connection as the receiver's role, to try what that role may do."""
     with psycopg.connect(RECEIVER + DATABASE, autocommit=True) as conn:
+        yield conn
+
+
+@pytest.fixture
+def follower_role(owner):
+    """A connection as the follower's role, which is what the follower has."""
+    with psycopg.connect(FOLLOWER + DATABASE, autocommit=True) as conn:
         yield conn
 
 
@@ -92,5 +103,17 @@ def log(owner):
 
     def read():
         return owner.execute("SELECT sender, line FROM log ORDER BY id").fetchall()
+
+    return read
+
+
+@pytest.fixture
+def table(owner):
+    """Reads the table Cloud reads from, whole, in an order of its own."""
+
+    def read():
+        return owner.execute(
+            "SELECT sender, id, kind, time, record, log_id FROM records ORDER BY sender, id"
+        ).fetchall()
 
     return read
