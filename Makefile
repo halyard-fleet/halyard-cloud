@@ -1,4 +1,4 @@
-.PHONY: bootstrap-up bootstrap-up-fast status
+.PHONY: bootstrap-up bootstrap-up-fast dev-api status
 
 # Docker would note the time of each build in the image, which makes it another
 # image every time, and the receiver would be replaced where nothing changed.
@@ -29,6 +29,20 @@ bootstrap-up:
 # Start what is installed, as it is: nothing is built, set up or replaced.
 bootstrap-up-fast:
 	docker compose up -d --wait --no-build --no-recreate
+
+# The receiver from the code of this checkout, started again when the code
+# changes, until Ctrl-C. It takes the place of the one in a container, which
+# `make bootstrap-up-fast` brings back, and uses the same database.
+#
+# Compose reads the passwords, as it does for the rest, and the receiver is
+# given its own only.
+port = 8765
+dev-api:
+	docker compose up -d --wait --no-build --no-recreate db
+	docker compose stop receiver
+	HALYARD_CLOUD_RECEIVER_DATABASE_URL="postgresql://halyard_cloud_receiver@$$(docker compose port db 5432)/halyard_cloud" \
+	PGPASSWORD="$$(docker compose config --environment | sed -n 's/^HALYARD_CLOUD_RECEIVER_PASSWORD=//p')" \
+		uv run --locked uvicorn halyard_cloud.receiver:app --port $(port) --reload --reload-dir src
 
 # What each sender has sent.
 status:

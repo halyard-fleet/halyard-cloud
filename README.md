@@ -41,6 +41,8 @@ make bootstrap-up-fast
 The database is in the Docker volume `halyard-cloud_db`, whatever the folder of the checkout is
 called, and neither command removes it.
 
+`make dev-api` runs the receiver from this checkout until Ctrl-C; then `make bootstrap-up-fast`.
+
 ### The Python it is made from
 
 The image is made from `python:3.14-slim`. To make it from another tag, such as one the machine has
