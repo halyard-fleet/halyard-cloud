@@ -15,8 +15,11 @@
 
 ## Git is the operator's
 
-- The operator runs git. Do not commit, push or open a pull request; leave the work in the working
-  tree and say what is ready.
+Git is the operator's. An agent working on the operator's machine commits nothing and leaves its
+changes in the working tree. An agent that works through the forge hands its work over as a branch
+made from the current `dev/<version>` branch: it never pushes to `main` or to a `dev/` branch, never
+merges and never opens a pull request. No commit message or pull request names an AI or a tool as
+author.
 
 ## Asking and reporting
 
