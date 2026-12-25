@@ -1,0 +1,96 @@
+"""The tests run against a real PostgreSQL: the one compose.yaml brings up.
+
+They make a database of their own on it, so nothing a developer keeps in the
+development database is touched. The receiver is always run as the receiver's
+role and the commands as the owner, as they are meant to be.
+"""
+
+import hashlib
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+
+from halyard_cloud import cli, receiver
+
+# What compose.yaml and dev/receiver-role.sql set up.
+SERVER = "127.0.0.1:54320"
+OWNER = f"postgresql://halyard_cloud:halyard_cloud@{SERVER}/"
+RECEIVER = f"postgresql://halyard_cloud_receiver:halyard_cloud_receiver@{SERVER}/"
+DATABASE = "halyard_cloud_test"
+
+
+@pytest.fixture(scope="session")
+def database():
+    """The tests' own database, made anew, with Cloud's tables in it."""
+    try:
+        server = psycopg.connect(OWNER + "halyard_cloud", autocommit=True, connect_timeout=5)
+    except psycopg.OperationalError:
+        pytest.exit(f"PostgreSQL does not answer at {SERVER}. Start it with: docker compose up -d --wait", 1)
+    with server:
+        server.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+        server.execute(f"CREATE DATABASE {DATABASE}")
+        with psycopg.connect(OWNER + DATABASE) as conn:
+            cli.make_tables(conn)
+        yield
+        server.execute(f"DROP DATABASE {DATABASE} WITH (FORCE)")
+
+
+@pytest.fixture(autouse=True)
+def owner(database, monkeypatch):
+    """The owner's connection, on empty tables, with both programs pointed at them."""
+    monkeypatch.setenv(cli.OWNER_URL, OWNER + DATABASE)
+    monkeypatch.setenv(receiver.RECEIVER_URL, RECEIVER + DATABASE)
+    with psycopg.connect(OWNER + DATABASE, autocommit=True) as conn:
+        conn.execute("TRUNCATE log, senders RESTART IDENTITY")
+        yield conn
+
+
+@pytest.fixture
+def receiver_role(owner):
+    """A connection as the receiver's role, to try what that role may do."""
+    with psycopg.connect(RECEIVER + DATABASE, autocommit=True) as conn:
+        yield conn
+
+
+@pytest.fixture
+def client(owner):
+    """The receiver, started and stopped as a server starts and stops it."""
+    with TestClient(receiver.app) as client:
+        yield client
+
+
+@pytest.fixture
+def make_sender(owner, capsys):
+    """Makes a sender with the command and gives back its identity and secret."""
+
+    def make(kind="beacon", name="a web server"):
+        capsys.readouterr()
+        assert cli.main(["make-sender", kind, name]) == 0
+        identity, _, secret = capsys.readouterr().out.strip().partition(".")
+        return identity, secret
+
+    return make
+
+
+@pytest.fixture
+def put_sender(owner):
+    """Puts a sender in the table as it is, for a token the command would not make."""
+
+    def put(identity, secret):
+        owner.execute(
+            "INSERT INTO senders (identity, secret_sha256, kind, name) VALUES (%s, %s, 'beacon', 'put by a test')",
+            (identity, hashlib.sha256(secret.encode()).digest()),
+        )
+
+    return put
+
+
+@pytest.fixture
+def log(owner):
+    """Reads the log: the sender and the line of each row, in the order they were added."""
+
+    def read():
+        return owner.execute("SELECT sender, line FROM log ORDER BY id").fetchall()
+
+    return read

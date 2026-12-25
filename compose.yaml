@@ -1,0 +1,24 @@
+# PostgreSQL for development and for the tests. Nothing here is for a server:
+# the passwords are no secret and the port is open to this machine only.
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: halyard_cloud
+      POSTGRES_PASSWORD: halyard_cloud
+      POSTGRES_DB: halyard_cloud
+    ports:
+      - "127.0.0.1:54320:5432"
+    volumes:
+      - db:/var/lib/postgresql
+      - ./dev/receiver-role.sql:/docker-entrypoint-initdb.d/receiver-role.sql:ro
+    healthcheck:
+      # Over TCP: while the database is first being made it answers on its
+      # socket only, and is not ready yet.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U halyard_cloud -d halyard_cloud"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  db:
