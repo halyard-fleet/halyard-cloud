@@ -8,5 +8,8 @@ services:
     ports: !override ["127.0.0.1::8765"]
   follower:
     image: halyard-cloud-test
+  screen:
+    image: halyard-cloud-test
+    ports: !override ["127.0.0.1::8766"]
   cloud:
     image: halyard-cloud-test

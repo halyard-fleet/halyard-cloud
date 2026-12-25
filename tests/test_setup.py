@@ -33,7 +33,7 @@ def empty(server, address, monkeypatch):
 
 @pytest.fixture
 def no_roles(server, empty, today):
-    """A server without the two roles. Roles are the whole server's, and the
+    """A server without the programs' roles. Roles are the whole server's, and the
     other tests' database needs them: they are put aside under another name."""
     for role in PASSWORDS:
         server.execute(f"ALTER ROLE {role} RENAME TO {role}_aside")
@@ -99,6 +99,7 @@ def test_an_empty_database_on_a_server_without_the_roles(empty, no_roles, today,
     assert printed.err.splitlines() == [
         "halyard-cloud: made the role halyard_cloud_receiver",
         "halyard-cloud: made the role halyard_cloud_follower",
+        "halyard-cloud: made the role halyard_cloud_screen",
         *(f"halyard-cloud: applied {name}" for _, name in database.steps()),
         "The database is up to date.",
     ]

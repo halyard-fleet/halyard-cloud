@@ -7,29 +7,30 @@ two send and, later, reads it together with the forge.
 ## Status
 
 Early. What exists is the receiver, which knows its senders, takes their lines and keeps every line
-in a log; and the follower, which reads the log and keeps the table Cloud reads from. Nothing reads
-that table yet.
+in a log; the follower, which reads the log and keeps the table Cloud reads from; and a screen of two
+pages that shows what is there.
 
-- **Senders.** A table of who may send, and a command that makes a sender and prints its token
-  once.
+- **Senders.** A table of who may send, and commands that make a sender, renew its token, and
+  remove one that has sent nothing.
 - **The log.** One table that is only ever added to: who sent a line, when it arrived, and the
   line as it came.
 - **The receiver.** One address, `POST /v1/records`. It adds to the log and does nothing else.
 - **The table Cloud reads from.** One row for each sender and record id, with the latest state of
   that record. The follower keeps it up to date, and a command builds it again from the log.
+- **The screen.** Who sends, and what runs and happened on a Beacon's server. It only reads.
 
 ## Running it
 
-It needs Docker and make, and [three passwords](#passwords).
+It needs Docker and make, and [four passwords](#passwords).
 
 ```
 make bootstrap-up
 ```
 
-This builds Cloud's image, brings PostgreSQL up, sets the database up and starts the receiver and the
-follower, all of it in containers. It does the same whatever it finds: nothing, an install of an
-earlier version, or one that is up to date. Run it for a first install, after an upgrade, after a
-change of a password, or to be sure; what is as it should be is left alone.
+This builds Cloud's image, brings PostgreSQL up, sets the database up and starts the receiver, the
+follower and the screen, all of it in containers. It does the same whatever it finds: nothing, an
+install of an earlier version, or one that is up to date. Run it for a first install, after an
+upgrade, after a change of a password, or to be sure; what is as it should be is left alone.
 
 The receiver is then at `http://127.0.0.1:8765/v1/records`, open to this machine only, as the
 database is. To start what is installed without setting anything up, as after `docker compose stop`:
@@ -41,7 +42,8 @@ make bootstrap-up-fast
 The database is in the Docker volume `halyard-cloud_db`, whatever the folder of the checkout is
 called, and neither command removes it.
 
-`make dev-api` runs the receiver from this checkout until Ctrl-C; then `make bootstrap-up-fast`.
+`make dev-api` runs the receiver from this checkout until Ctrl-C, and `make dev-screen` the screen;
+then `make bootstrap-up-fast`.
 
 ### The Python it is made from
 
@@ -54,16 +56,17 @@ HALYARD_CLOUD_PYTHON_IMAGE=python:3.14-slim
 
 ### Passwords
 
-The database has three, one for each role, and `make bootstrap-up` does nothing without them. Give
+The database has four, one for each role, and `make bootstrap-up` does nothing without them. Give
 them in the environment or in a file named `.env` beside `compose.yaml`:
 
 ```
 HALYARD_CLOUD_OWNER_PASSWORD='…'
 HALYARD_CLOUD_RECEIVER_PASSWORD='…'
 HALYARD_CLOUD_FOLLOWER_PASSWORD='…'
+HALYARD_CLOUD_SCREEN_PASSWORD='…'
 ```
 
-For development there are three that are in this repository and are no secret:
+For development there are four that are in this repository and are no secret:
 
 ```
 cp development.env .env
@@ -71,26 +74,23 @@ cp development.env .env
 
 To change one, change it there and run `make bootstrap-up`.
 
-### Senders, and what has arrived
+### Senders and their tokens
 
-The commands run in a container too. This makes a sender and prints its token, this once:
+Making a sender, and all there is to its token: [docs/tokens.md](docs/tokens.md).
 
-```
-docker compose run --rm -T cloud make-sender beacon "a web server"
-```
+### The screen
 
-The token is all it prints on its standard output, so `TOKEN=$(…)` around it keeps it off the
-screen. With it:
+It is at `http://127.0.0.1:8766`. The first page shows every sender, and when something last arrived
+from it. A Beacon's name leads to the second: what runs on its server, as Beacon last reported it, and
+what happened there, the latest first.
 
-```
-printf '%s\n' '{"id":"1","kind":"deployed"}' '{"id":"2","kind":"running"}' |
-  curl -sS http://127.0.0.1:8765/v1/records \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/x-ndjson" \
-    --data-binary @-
-```
+There is no login. That is because it is open to this machine only: whoever can use this machine can
+read it. It answers to the names `127.0.0.1` and `localhost` and to no other, so that a website cannot
+have a browser here read it.
 
-The answer names the sender and says `"kept":2`. What each sender has sent:
+### What has arrived
+
+What each sender has sent:
 
 ```
 make status
@@ -100,21 +100,7 @@ It prints a line for each: how many lines of its the log holds, how many records
 many of its lines were read and are no record, how many of its records have no time, as they give
 none or one that cannot be read, and when the last line arrived, in UTC. A line that the follower has
 not read yet, or that is left out, is in the first count only. Which lines are no record is in the
-table `unreadable`, by their ids in `log`.
-
-### Where the token goes
-
-The token is given to the sender's installation. For Beacon, its installation document says where it
-is put. Where one person runs Cloud and another installs Beacon, how the token gets from the one to
-the other is theirs to arrange. It should not go through a channel that keeps it.
-
-### What stands in front of the receiver
-
-Beacon sends to https only, and the receiver speaks plain HTTP. Between the two there has to be
-something that ends the TLS and passes the request on as it came. Cloud does not bring it: the path
-to the receiver is for whoever installs Cloud to choose.
-
-Whatever stands there sees every token. It must not log the `Authorization` header.
+table `unreadable`, by their ids in `log`. Senders that have sent nothing yet are named again below.
 
 ## The request and the answer
 
@@ -127,7 +113,15 @@ Content-Type: application/x-ndjson
 {"id":"…","kind":"running", …}
 ```
 
-One JSON object a line, 1 MiB a request at most.
+One JSON object a line, 1 MiB a request at most. By hand, with a token that is in a file:
+
+```
+printf '%s\n' '{"id":"1","kind":"deployed"}' '{"id":"2","kind":"running"}' |
+  curl -sS http://127.0.0.1:8765/v1/records \
+    -H "Authorization: Bearer $(cat "$HOME/web-server.token")" \
+    -H "Content-Type: application/x-ndjson" \
+    --data-binary @-
+```
 
 | Cloud answers | It means |
 |---|---|
@@ -168,17 +162,6 @@ The receiver keeps any line. For a line to go further than the log, it keeps to 
 So a line that comes twice, or late with an older state, is in the log and changes nothing in the
 table.
 
-## Senders and tokens
-
-A token is written `identity.secret`, and is cut at its first dot.
-
-- The identity says which sender it is. Cloud makes it; it uses letters, digits, `-` and `_`, 64
-  at most, and may be shown anywhere.
-- The secret has no spaces and is 512 at most. Cloud makes it from 32 random bytes, prints it
-  once, and keeps only its SHA-256 digest. Nothing Cloud holds can be used to send.
-
-A sender also has a kind, `beacon` or `fleet`, and a name for people.
-
 ## What the database holds
 
 - `senders`: who may send.
@@ -190,7 +173,7 @@ A sender also has a kind, `beacon` or `fleet`, and a name for people.
 - `steps`: which steps of the schema have been applied.
 
 The tables are written out in [schema](src/halyard_cloud/schema), in numbered steps, and what each
-role may do in [rights.sql](src/halyard_cloud/schema/rights.sql). There are three roles:
+role may do in [rights.sql](src/halyard_cloud/schema/rights.sql). There are four roles:
 
 - **The owner** sets the database up, makes the senders, and builds `records` again. The commands
   connect as the owner, all but `follow`.
@@ -200,8 +183,10 @@ role may do in [rights.sql](src/halyard_cloud/schema/rights.sql). There are thre
   does.
 - **The follower's role**, `halyard_cloud_follower`, may read the log and write `records` and
   `unreadable`. It cannot add to the log, look at a sender, remove a record or say what is left out.
+- **The screen's role**, `halyard_cloud_screen`, may read `records`, who sends, and how many lines
+  arrived and when. It cannot read a line of the log or a sender's digest, or change anything.
 
-`halyard-cloud setup`, which `make bootstrap-up` runs, makes the two roles and gives them their
+`halyard-cloud setup`, which `make bootstrap-up` runs, makes the programs' roles and gives them their
 passwords, applies the steps that are missing, says anew what each role may do and, after a step,
 builds `records` again from the log. All of it happens or none does. It needs PostgreSQL 16 or later.
 
@@ -248,5 +233,5 @@ removed afterwards, whether the tests pass or not: containers, volumes and image
 
 ## Not here yet
 
-Anything that reads the table, the forge, the clone of each repository, any screen, Fleet's records,
-history, and running Cloud on a server.
+The forge, the clone of each repository, Fleet's records on the screen, a login, history, and running
+Cloud on a server.
