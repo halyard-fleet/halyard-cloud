@@ -2,7 +2,7 @@
 
 It has three parts, and all of it happens in the caller's one transaction:
 
-- The two roles. One that is missing is made, and one that does not get in with
+- The roles of the programs. One that is missing is made, and one that does not get in with
   the password it is given gets that password.
 - The tables, in numbered steps: the files in schema/ whose names start with a
   number. A step is applied once, in order, and never changed after it is on a
@@ -23,6 +23,7 @@ from halyard_cloud import records
 
 RECEIVER = "halyard_cloud_receiver"
 FOLLOWER = "halyard_cloud_follower"
+SCREEN = "halyard_cloud_screen"
 
 _SCHEMA = resources.files("halyard_cloud").joinpath("schema")
 _RIGHTS = _SCHEMA.joinpath("rights.sql").read_text()

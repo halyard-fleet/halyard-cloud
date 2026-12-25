@@ -9,8 +9,9 @@
     halyard-cloud status
 
 `setup` brings the database up to date, whatever it finds there, and gives the
-two roles the passwords in HALYARD_CLOUD_RECEIVER_PASSWORD and
-HALYARD_CLOUD_FOLLOWER_PASSWORD. `make bootstrap-up` runs it, so what a new
+roles of the receiver, the follower and the screen the passwords in
+HALYARD_CLOUD_RECEIVER_PASSWORD, HALYARD_CLOUD_FOLLOWER_PASSWORD and
+HALYARD_CLOUD_SCREEN_PASSWORD. `make bootstrap-up` runs it, so what a new
 version needs done to an install belongs there.
 
 `make-sender` and `renew-token` print a token on standard output, and nothing
@@ -32,7 +33,7 @@ from datetime import UTC
 import psycopg
 from psycopg.types.range import Int8Range
 
-from halyard_cloud import database, records, tokens
+from halyard_cloud import database, records, senders, tokens
 
 OWNER_URL = "HALYARD_CLOUD_OWNER_DATABASE_URL"
 
@@ -40,6 +41,7 @@ OWNER_URL = "HALYARD_CLOUD_OWNER_DATABASE_URL"
 PASSWORDS = {
     database.RECEIVER: "HALYARD_CLOUD_RECEIVER_PASSWORD",
     database.FOLLOWER: "HALYARD_CLOUD_FOLLOWER_PASSWORD",
+    database.SCREEN: "HALYARD_CLOUD_SCREEN_PASSWORD",
 }
 
 
@@ -95,23 +97,9 @@ def remove_sender(conn: psycopg.Connection, identity: str) -> None:
 
 def status(conn: psycopg.Connection) -> str:
     """What each sender has sent, one line a sender, and who has sent nothing yet."""
-    rows = conn.execute(
-        """
-        SELECT identity, coalesce(lines, 0), coalesce(records, 0), coalesce(unreadable, 0), coalesce(no_time, 0),
-            last, name
-        FROM senders
-        LEFT JOIN (SELECT sender, count(*) AS lines, max(arrived_at) AS last FROM log GROUP BY sender) AS a
-            ON a.sender = identity
-        LEFT JOIN (
-            SELECT sender, count(*) AS records, count(*) FILTER (WHERE time IS NULL) AS no_time
-            FROM records GROUP BY sender
-        ) AS b ON b.sender = identity
-        LEFT JOIN (SELECT sender, count(*) AS unreadable FROM unreadable GROUP BY sender) AS c ON c.sender = identity
-        ORDER BY identity
-        """
-    ).fetchall()
+    rows = senders.sent(conn)
     table = [("SENDER", "LINES", "RECORDS", "UNREADABLE", "NO TIME", "LAST ARRIVAL", "NAME")]
-    for identity, lines, count, unreadable, no_time, last, name in rows:
+    for identity, _, name, lines, count, unreadable, no_time, last in rows:
         when = f"{last.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}" if last else "never"
         table.append((identity, str(lines), str(count), str(unreadable), str(no_time), when, name))
     widths = [max(len(row[column]) for row in table) for column in range(6)]
@@ -120,7 +108,7 @@ def status(conn: psycopg.Connection) -> str:
         f"  {f:<{widths[5]}}  {g}"
         for a, b, c, d, e, f, g in table
     ]
-    silent = [f"  {identity}  {name}" for identity, lines, *_, name in rows if lines == 0]
+    silent = [f"  {row.identity}  {row.name}" for row in rows if row.lines == 0]
     if silent:
         said += ["", "Nothing has arrived yet from these. What to look at is in docs/tokens.md:", *silent]
     return "\n".join(said)
@@ -151,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         help="bring the database up to date: its roles, tables and rights",
         description=(
             "Bring the database up to date, whatever is there: roles, tables and rights. Where it is up to"
-            f" date, change nothing. The two roles get the passwords in {' and '.join(PASSWORDS.values())}."
+            f" date, change nothing. The programs' roles get the passwords in {', '.join(PASSWORDS.values())}."
         ),
     )
     sender = commands.add_parser("make-sender", help="make a sender and print its token, this once")
