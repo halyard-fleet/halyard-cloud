@@ -10,7 +10,8 @@ Early. What exists is the receiver, which knows its senders, takes their lines a
 in a log; and the follower, which reads the log and keeps the table Cloud reads from. Nothing reads
 that table yet.
 
-- **Senders.** A table of who may send, and commands that make a sender and renew its token.
+- **Senders.** A table of who may send, and commands that make a sender, renew its token, and
+  remove one that has sent nothing.
 - **The log.** One table that is only ever added to: who sent a line, when it arrived, and the
   line as it came.
 - **The receiver.** One address, `POST /v1/records`. It adds to the log and does nothing else.

@@ -1,4 +1,4 @@
-.PHONY: bootstrap-up bootstrap-up-fast dev-api renew-token sender status
+.PHONY: bootstrap-up bootstrap-up-fast dev-api remove-sender renew-token sender status
 
 # Docker would note the time of each build in the image, which makes it another
 # image every time, and the receiver would be replaced where nothing changed.
@@ -55,6 +55,9 @@ dev-api:
 	PGPASSWORD="$$(docker compose config --environment | sed -n 's/^HALYARD_CLOUD_RECEIVER_PASSWORD=//p')" \
 		uv run --locked uvicorn $(dev_api) --reload-dir src
 
+# What a command takes is given as variables, and it does nothing without them.
+all_given = @for each in $(given); do [ -n "$$each" ] || { echo 'Give all of these: $(usage)' >&2; exit 2; }; done
+
 # Make a sender, or give one a new token in place of the one it has. The token
 # goes into the file and is not shown. The file is made first, for its owner
 # alone, so that no token is made that has nowhere to go.
@@ -65,7 +68,7 @@ renew-token: usage = make renew-token sender=IDENTITY file=PATH
 renew-token: given = "$$sender" "$$file"
 renew-token: command = renew-token "$$sender"
 sender renew-token:
-	@for each in $(given); do [ -n "$$each" ] || { echo 'Give all of these: $(usage)' >&2; exit 2; }; done
+	$(all_given)
 	@[ ! -e "$$file" ] || { echo "$$file is there already, and is not written over. Give another file." >&2; exit 1; }
 	@(umask 077; : > "$$file")
 	@docker compose run --rm -T cloud $(command) > "$$file" || { rm "$$file"; exit 1; }
@@ -74,6 +77,13 @@ sender renew-token:
 	@echo "Next:"
 	@echo "  1. Put that file where the sender's installation reads it: docs/tokens.md"
 	@echo "  2. See that its lines arrive: make status"
+
+# Remove a sender that has sent nothing. One that has sent a line stays.
+remove-sender: usage = make remove-sender sender=IDENTITY
+remove-sender: given = "$$sender"
+remove-sender:
+	$(all_given)
+	@docker compose run --rm -T cloud remove-sender "$$sender"
 
 # What each sender has sent, and which have sent nothing yet.
 status:

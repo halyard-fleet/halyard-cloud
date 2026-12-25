@@ -3,6 +3,7 @@
     halyard-cloud setup
     halyard-cloud make-sender {beacon,fleet} NAME
     halyard-cloud renew-token SENDER
+    halyard-cloud remove-sender SENDER
     halyard-cloud follow
     halyard-cloud rebuild [--leave-out LINES] [--put-back LINES]
     halyard-cloud status
@@ -42,6 +43,10 @@ PASSWORDS = {
 }
 
 
+# What was given is not repeated: it may be a whole token.
+NO_SUCH_SENDER = "there is no such sender. The first column of `make status` is what to give."
+
+
 class Refused(Exception):
     """What was asked for is not done. It says why, and what to do."""
 
@@ -70,9 +75,22 @@ def renew_token(conn: psycopg.Connection, identity: str) -> str:
         "UPDATE senders SET secret_sha256 = %s WHERE identity = %s", (tokens.digest(secret.encode("ascii")), identity)
     )
     if changed.rowcount == 0:
-        # What was given is not repeated: it may be a whole token.
-        raise Refused("there is no such sender. The first column of `make status` is what to give.")
+        raise Refused(NO_SUCH_SENDER)
     return f"{identity}.{secret}"
+
+
+def remove_sender(conn: psycopg.Connection, identity: str) -> None:
+    """Remove a sender that has sent nothing."""
+    conn.execute("DELETE FROM left_out WHERE sender = %s", (identity,))
+    try:
+        gone = conn.execute("DELETE FROM senders WHERE identity = %s", (identity,))
+    except psycopg.errors.ForeignKeyViolation:
+        # The log refers to it. PostgreSQL holds to that, whatever arrives meanwhile.
+        raise Refused(
+            f"{identity} has sent lines, so it is not removed. How to take its token back is in docs/tokens.md."
+        ) from None
+    if gone.rowcount == 0:
+        raise Refused(NO_SUCH_SENDER)
 
 
 def status(conn: psycopg.Connection) -> str:
@@ -141,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     sender.add_argument("name", help='a name for people, such as "the web server"')
     renew = commands.add_parser("renew-token", help="give a sender a new token and print it; the old one is refused")
     renew.add_argument("sender", help="the sender's identity, as status shows it")
+    remove = commands.add_parser("remove-sender", help="remove a sender that has sent nothing")
+    remove.add_argument("sender", help="the sender's identity, as status shows it")
     commands.add_parser("follow", help="keep the table Cloud reads from up to date, until stopped")
     again = commands.add_parser(
         "rebuild",
@@ -197,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
                 table = status(conn)
             elif args.command == "renew-token":
                 token = renew_token(conn, args.sender)
+            elif args.command == "remove-sender":
+                remove_sender(conn, args.sender)
             else:
                 token = make_sender(conn, args.kind, name)
     except psycopg.Error as error:
@@ -216,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         print("The database is up to date.", file=sys.stderr)
     elif args.command == "status":
         print(table)
+    elif args.command == "remove-sender":
+        print(f"Removed the sender {args.sender}. Its token is refused from now on.", file=sys.stderr)
     elif args.command == "rebuild":
         print(f"Built the table again from the log, up to line {read_to}. Records: {count}.", file=sys.stderr)
         for sender, lines in left_out:

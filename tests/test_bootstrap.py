@@ -286,6 +286,15 @@ def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
     assert install.send(new, b'{"id":"2"}') == {"sender": identity, "kept": 1}
     assert install.status() == {identity: (2, 2, 0)}
 
+    # One that was never used can go, and this one cannot.
+    unused = tmp_path / "unused.token"
+    assert make("sender", "kind=fleet", "name=unused", f"file={unused}")[0] == 0
+    code, said = make("remove-sender", f"sender={unused.read_text().partition('.')[0]}")
+    assert code == 0, said
+    code, said = make("remove-sender", f"sender={identity}")
+    assert code != 0 and "has sent lines, so it is not removed" in said
+    assert install.status() == {identity: (2, 2, 0)}
+
 
 @pytest.mark.parametrize(
     "given",
@@ -295,6 +304,7 @@ def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
         ("sender", "name=a web server", "file=x"),
         ("renew-token", "file=x"),
         ("renew-token", "sender=x"),
+        ("remove-sender",),
     ],
 )
 def test_a_command_that_misses_something_says_what_it_takes(tmp_path, given):

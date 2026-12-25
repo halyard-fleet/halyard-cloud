@@ -51,6 +51,15 @@ sender until the new one is in its place.
 Renew it, and delete the file it is written to. The old token is refused, and nobody has the new one.
 The sender and what it sent stay. Should it send again one day, renew the token once more.
 
+## Removing a sender
+
+```
+make remove-sender sender=beacon-0123456789
+```
+
+This is for one that was made and never used, and its token goes with it. A sender that has sent a
+line is not removed, as what it sent stays: [take its token back](#taking-it-back).
+
 ## From one person to another
 
 Where one person runs Cloud and another installs Beacon, how the token gets from the one to the other
