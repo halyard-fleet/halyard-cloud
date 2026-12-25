@@ -1,0 +1,139 @@
+/* How the screen looks: the colours and the shapes of Halyard's website, in light and dark. */
+
+:root {
+  color-scheme: light dark;
+
+  --navy: #051D40;
+  --navy-2: #0B2A57;
+  --cream: #FAF4E8;
+  --amber: #F2B146;
+  --orange: #E26D38;
+  --teal: #3895A8;
+
+  --page: #FDFAF3;
+  --band: #F6EEDD;
+  --card: #FFFFFF;
+  --text: #0A2244;
+  --soft: #4A5D7A;
+  --line: #E4D9C2;
+  --link: #1E6C7D;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #041630;
+    --band: #06204A;
+    --card: #0A2752;
+    --text: #F3ECDD;
+    --soft: #A9B7CE;
+    --line: #1B3A69;
+    --link: #7FC8D8;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+.wrap { max-width: 1120px; margin: 0 auto; padding-left: 24px; padding-right: 24px; }
+
+a { color: var(--link); text-underline-offset: 3px; }
+a:hover { text-decoration-thickness: 2px; }
+
+h1, h2 { line-height: 1.2; margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: clamp(1.8rem, 4.5vw, 2.5rem); letter-spacing: -0.02em; }
+h2 { font-size: 1.35rem; letter-spacing: -0.01em; }
+p { margin: 0; }
+
+/* The top: navy, as the logo's own ground. */
+
+.top {
+  background: var(--navy) radial-gradient(min(1200px, 90vw) 420px at 85% -10%, var(--navy-2), transparent 70%);
+  color: var(--cream);
+  padding: 14px 0 34px;
+}
+.top a { color: var(--cream); }
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 26px -6px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+.back { font-size: 0.95rem; margin-bottom: 8px; }
+.back a { opacity: 0.85; text-decoration: none; }
+.back a:hover { opacity: 1; text-decoration: underline; }
+.lead { color: #D9E2F0; margin-top: 8px; overflow-wrap: anywhere; }
+
+/* Under it: each table on a card, which scrolls by itself where it is too wide. */
+
+main { padding-top: 36px; }
+main h2 + .card { margin-top: 16px; }
+.intro { color: var(--soft); margin: 6px 0 16px; max-width: 110ch; overflow-wrap: anywhere; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-top: 5px solid var(--teal);
+  border-radius: 12px;
+  margin-bottom: 44px;
+  overflow-x: auto;
+}
+.card > p { padding: 22px; color: var(--soft); }
+
+table { border-collapse: collapse; width: 100%; min-width: 46rem; font-variant-numeric: tabular-nums; }
+th, td { padding: 11px 22px; text-align: left; vertical-align: top; }
+th {
+  color: var(--soft);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+/* A column is as wide as its longest word, up to where a word is broken. */
+td { border-top: 1px solid var(--line); max-width: 34rem; overflow-wrap: break-word; }
+tbody tr:hover { background: color-mix(in srgb, var(--band) 45%, transparent); }
+.number { text-align: right; }
+
+/* What is in the cells. */
+
+.version { display: inline-block; max-width: 100%; }
+td > a { font-weight: 650; }
+code { font: 0.86em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--soft); }
+.when { white-space: nowrap; }
+.soft, .when span, em { color: var(--soft); font-style: normal; }
+.note {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 7px;
+  font-size: 0.85rem;
+  color: var(--soft);
+}
+
+/* A word with a dot: teal is well, orange is not, amber is new or under way. */
+
+.dot { display: inline-block; max-width: 100%; position: relative; padding-left: 17px; font-weight: 600; }
+.dot::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.53em;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.good::before { background: var(--teal); }
+.new::before { background: var(--amber); }
+.bad::before { background: var(--orange); }
+
+footer { color: var(--soft); font-size: 0.93rem; padding-bottom: 40px; }

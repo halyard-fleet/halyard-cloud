@@ -15,15 +15,18 @@ address 127.0.0.1, to have a browser on this machine read the pages for it.
 """
 
 import os
+import re
 from collections.abc import Container
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from html import escape
+from pathlib import Path
 
 import psycopg
 from fastapi import FastAPI
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 from halyard_cloud import senders
 
@@ -97,6 +100,8 @@ app = FastAPI(
     redirect_slashes=False,
 )
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+# How the pages look, and the logo.
+app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"))
 
 
 @app.get("/")
@@ -104,22 +109,25 @@ def all_senders() -> HTMLResponse:
     with _database() as conn:
         rows = senders.sent(conn)
     if not rows:
-        return _page("Senders", tag("p", "There is no sender yet. How to make one is in docs/tokens.md."))
+        return _page("Senders", _card(tag("p", "There is no sender yet. How to make one is in docs/tokens.md.")))
     table = _table(
         ["Name", "Sender", "Lines", "Records", "Unreadable", "No time", "Last arrival"],
         [
             [
                 # Only what Beacon sends has a page: what Fleet sends is not settled.
                 tag("a", row.name, href=f"/senders/{row.identity}") if row.kind == "beacon" else row.name,
-                row.identity,
-                *row[3:7],
-                f"{row.last.astimezone(UTC):%Y-%m-%d %H:%M:%S}" if row.last else tag("em", "nothing yet"),
+                tag("code", row.identity),
+                row.lines,
+                row.records,
+                _dot("bad", row.unreadable) if row.unreadable else row.unreadable,
+                row.no_time,
+                _when(f"{row.last.astimezone(UTC):%Y-%m-%d %H:%M:%S}") if row.last else tag("em", "nothing yet"),
             ]
             for row in rows
         ],
         numbers=range(2, 6),
     )
-    return _page("Senders", table)
+    return _page("Senders", table, lead="Who sends here, and when something last arrived from each.")
 
 
 @app.get("/senders/{identity}")
@@ -132,72 +140,46 @@ def one_sender(identity: str) -> HTMLResponse:
         events = conn.execute(_EVENTS, (identity, EVENTS_MOST)).fetchall()
 
     if report is None:
-        runs = [tag("p", "Beacon has not reported yet what runs there.")]
+        runs = [_card(tag("p", "Beacon has not reported yet what runs there."))]
     else:
         server, environment, at, services = report
         runs = [
-            tag("p", f"{server or 'A server with no name'} ({environment or 'no environment'}), as Beacon reported it"
-                f" at {at or 'a time that is not known'}. What happened after that is in the list below only."),
+            tag(
+                "p",
+                f"{server or 'A server with no name'} ({environment or 'no environment'}), as Beacon reported it"
+                f" at {at or 'a time that is not known'}. What happened after that is in the list below only.",
+                Class="intro",
+            ),
             _table(
                 ["Service", "Version", "State", "Last started"],
                 [
-                    [service, _version(image, revision), _state(state, health, exit_code), _time(started)]
+                    [service, _version(image, revision), _state(state, health, exit_code), _when(_time(started))]
                     for service, image, revision, state, health, exit_code, started in services
                 ],
             ),
         ]
     happened = _table(
         ["Time", "What", "Service", "More"],
-        [[at or "not known", kind or "not said", service, _more(*rest)] for at, kind, service, *rest in events],
+        [
+            [
+                _when(at) or tag("em", "not known"),
+                _dot(_look(kind, exit_code=exit_code), kind) if kind else tag("em", "not said"),
+                service,
+                _more(*versions, exit_code, start, inferred),
+            ]
+            for at, kind, service, *versions, exit_code, start, inferred in events
+        ],
     )
     return _page(
         names[identity],
         tag("h2", "What runs"),
         *runs,
         tag("h2", "What happened"),
-        happened if events else tag("p", "Nothing yet."),
-        tag("p", f"These are the latest {EVENTS_MOST}.") if len(events) == EVENTS_MOST else "",
+        tag("p", f"These are the latest {EVENTS_MOST}.", Class="intro") if len(events) == EVENTS_MOST else "",
+        happened if events else _card(tag("p", "Nothing yet.")),
+        lead=identity,
         back=True,
     )
-
-
-def _version(image: str | None, revision: str | None) -> str:
-    return " ".join(part for part in (image, revision and revision[:12]) if part)
-
-
-def _state(state: str | None, health: str | None, exit_code: str | None) -> str:
-    return ", ".join(part for part in (state, health, exit_code and f"exit code {exit_code}") if part)
-
-
-def _more(
-    old_image: str | None,
-    old_revision: str | None,
-    image: str | None,
-    revision: str | None,
-    exit_code: str | None,
-    start: str | None,
-    inferred: str | None,
-) -> str:
-    """What else a record says, by the fields it has and whatever its kind."""
-    old, new = _version(old_image, old_revision), _version(image, revision)
-    return ", ".join(
-        part
-        for part in (
-            f"{old} → {new}" if old else new,
-            exit_code and f"exit code {exit_code}",
-            start and f"from {_time(start)} until then",
-            inferred == "true" and "worked out afterwards",
-        )
-        if part
-    )
-
-
-def _time(given: str | None) -> str | None:
-    """A time from inside a record as the rest are written, or as it is where it is none."""
-    try:
-        return f"{datetime.fromisoformat(given).astimezone(UTC):%Y-%m-%d %H:%M:%S}" if given else None
-    except (ValueError, OverflowError):
-        return given
 
 
 class Html(str):
@@ -211,6 +193,82 @@ def tag(name: str, *inside: object, **attributes: str) -> Html:
     return Html(f"<{name}{given}>{text}</{name}>")
 
 
+def _side_by_side(*parts: object) -> Html:
+    return Html(" ".join(part if isinstance(part, Html) else escape(str(part)) for part in parts if part))
+
+
+def _when(time: str | None) -> object:
+    """A time with its day set back, so that the hours are what is read down a column."""
+    found = re.fullmatch(r"(\d+-\d\d-\d\d) (\d\d:\d\d:\d\d)", time or "", re.ASCII)
+    return tag("span", tag("span", found[1]), " ", found[2], Class="when") if found else time
+
+
+def _card(*inside: object) -> Html:
+    return tag("div", *inside, Class="card")
+
+
+# What is well, what is not, and what is new or under way. Anything else, such
+# as a kind Cloud does not know, is shown the same way without a colour.
+_LOOKS = {
+    "running": "good",
+    "healthy": "good",
+    "deployed": "new",
+    "starting": "new",
+    "restarting": "new",
+    "unhealthy": "bad",
+    "exited": "bad",
+    "dead": "bad",
+}
+
+
+def _look(what: str | None, health: str | None = None, exit_code: str | None = None) -> str:
+    if what == "exited" and exit_code == "0":
+        return "quiet"
+    return _LOOKS.get(health if what == "running" and health else what, "quiet")
+
+
+def _dot(look: str, text: object) -> Html:
+    return tag("span", text, Class=f"dot {look}")
+
+
+def _state(state: str | None, health: str | None, exit_code: str | None) -> Html | None:
+    said = ", ".join(part for part in (state, health) if part) + (f" ({exit_code})" if exit_code else "")
+    return _dot(_look(state, health, exit_code), said) if said else None
+
+
+def _version(image: str | None, revision: str | None) -> Html | None:
+    said = _side_by_side(image, revision and tag("code", revision[:12]))
+    return tag("span", said, Class="version") if said else None
+
+
+def _more(
+    old_image: str | None,
+    old_revision: str | None,
+    image: str | None,
+    revision: str | None,
+    exit_code: str | None,
+    start: str | None,
+    inferred: str | None,
+) -> Html:
+    """What else a record says, by the fields it has and whatever its kind."""
+    old = _version(old_image, old_revision)
+    return _side_by_side(
+        old and tag("span", old, " →", Class="soft"),
+        _version(image, revision),
+        exit_code and tag("span", f"exit code {exit_code}", Class="note"),
+        start and tag("span", f"from {_time(start)} until then", Class="note"),
+        inferred == "true" and tag("span", "worked out afterwards", Class="note"),
+    )
+
+
+def _time(given: str | None) -> str | None:
+    """A time from inside a record as the rest are written, or as it is where it is none."""
+    try:
+        return f"{datetime.fromisoformat(given).astimezone(UTC):%Y-%m-%d %H:%M:%S}" if given else None
+    except (ValueError, OverflowError):
+        return given
+
+
 def _table(heads: list[str], rows: list[list[object]], numbers: Container[int] = ()) -> Html:
     """A table. `numbers` are the columns that hold numbers, counted from 0."""
 
@@ -218,33 +276,36 @@ def _table(heads: list[str], rows: list[list[object]], numbers: Container[int] =
         kinds = ({"Class": "number"} if column in numbers else {} for column in range(len(cells)))
         return tag("tr", *(tag(name, cell, **kind) for cell, kind in zip(cells, kinds)))
 
-    return tag("table", tag("thead", row("th", heads)), tag("tbody", *(row("td", cells) for cells in rows)))
+    return _card(tag("table", tag("thead", row("th", heads)), tag("tbody", *(row("td", cells) for cells in rows))))
 
 
 _HEAD = Html(
-    """<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
-:root { color-scheme: light dark; }
-body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 75rem; padding: 0 1rem; }
-h2 { font-size: 1.1rem; margin-top: 2rem; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-th, td { border-bottom: 1px solid #8884; padding: .4rem 1.5rem .4rem 0; text-align: left; vertical-align: top; }
-td { min-width: 6rem; overflow-wrap: anywhere; }
-.number { min-width: 0; text-align: right; }
-footer { color: #888; margin-top: 2rem; }
-</style>"""
+    '<meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<meta name="theme-color" content="#051D40">'
+    '<link rel="icon" href="/static/halyard.svg" type="image/svg+xml">'
+    '<link rel="stylesheet" href="/static/screen.css">'
 )
+_LOGO = Html('<img src="/static/halyard.svg" alt="" width="48" height="48">')
 
 
-def _page(title: str, *inside: object, back: bool = False, status: int = 200) -> HTMLResponse:
+def _page(title: str, *inside: object, lead: str = "", back: bool = False, status: int = 200) -> HTMLResponse:
+    top = tag(
+        "div",
+        tag("a", _LOGO, "Halyard Cloud", href="/", Class="brand"),
+        tag("p", tag("a", "← All senders", href="/"), Class="back") if back else "",
+        tag("h1", title),
+        tag("p", lead, Class="lead") if lead else "",
+        Class="wrap",
+    )
     page = tag(
         "html",
         tag("head", _HEAD, tag("title", f"{title} · Halyard Cloud")),
         tag(
             "body",
-            tag("nav", tag("a", "All senders", href="/")) if back else "",
-            tag("h1", title),
-            *inside,
-            tag("footer", "Every time is in UTC."),
+            tag("header", top, Class="top"),
+            tag("main", *inside, Class="wrap"),
+            tag("footer", "Every time is in UTC.", Class="wrap"),
         ),
         lang="en",
     )

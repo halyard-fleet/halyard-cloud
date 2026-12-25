@@ -103,7 +103,7 @@ def test_every_sender_is_there_with_what_the_status_says(add, put_sender, owner,
         ["put by a test", "silent", "0", "0", "0", "0", "nothing yet"],
     ]
     # What Fleet sends is not settled, so its senders have no page.
-    assert re.findall('href="([^"]*)"', browser.get("/").text) == ["/senders/one", "/senders/silent"]
+    assert re.findall('href="(/senders/[^"]*)"', browser.get("/").text) == ["/senders/one", "/senders/silent"]
 
 
 def test_where_there_is_no_sender_it_says_how_to_make_one(page):
@@ -127,7 +127,7 @@ def test_what_runs_is_the_latest_report_as_it_was_reported(add, page):
     assert runs == [
         ["Service", "Version", "State", "Last started"],
         ["shop/api", "shop_api:2026.03.04 3f2a9c1d7b6e", "running, healthy", "2026-03-04 10:15:02"],
-        ["shop/jobs", "shop_jobs:2026.03.01", "exited, exit code 137", ""],
+        ["shop/jobs", "shop_jobs:2026.03.01", "exited (137)", ""],
     ]
 
 
@@ -155,9 +155,9 @@ def test_what_happened_is_in_order_of_time_and_holds_no_report(add, page):
 
     assert happened == [
         ["Time", "What", "Service", "More"],
-        ["2026-03-04 10:30:00", "unhealthy", "shop/jobs", "shop_jobs:1, worked out afterwards"],
+        ["2026-03-04 10:30:00", "unhealthy", "shop/jobs", "shop_jobs:1 worked out afterwards"],
         ["2026-03-04 10:15:02", "deployed", "shop/api", "shop_api:1 a1b2c3d4e5f6 → shop_api:2 3f2a9c1d7b6e"],
-        ["2026-03-04 09:58:00", "exited", "shop/jobs", "shop_jobs:1, exit code 0"],
+        ["2026-03-04 09:58:00", "exited", "shop/jobs", "shop_jobs:1 exit code 0"],
         ["2026-03-04 08:00:00", "gap", "", "from 2026-03-04 07:30:00 until then"],
         ["2026-03-04 07:00:00", "something-new", "", ""],
         ["2026-03-04 06:00:00", "not said", "", ""],
@@ -193,8 +193,48 @@ def test_each_page_holds_its_own_sender_only(add, page):
         assert f"{its}/api" in str(tables) and f"{other}/api" not in str(tables)
 
 
+def test_what_a_page_is_drawn_with_comes_from_here(put_sender, browser):
+    put_sender("one", "a secret")
+    for path in ("/", "/senders/one", "/senders/nobody"):
+        html = browser.get(path).text
+        assert "://" not in html and "<script" not in html
+        drawn_with = set(re.findall('(?:href|src)="(/static/[^"]*)"', html))
+        assert drawn_with == {"/static/halyard.svg", "/static/screen.css"}
+    for file, kind in {"/static/halyard.svg": "image/svg+xml", "/static/screen.css": "text/css"}.items():
+        answer = browser.get(file)
+        assert answer.status_code == 200 and answer.headers["Content-Type"].startswith(kind)
+
+
 @pytest.mark.parametrize(
-    "path", ["/senders/nobody", "/senders/laptop", "/senders/one%00", "/senders/", "/docs", "/openapi.json"]
+    "service, look",
+    [
+        ({"state": "running"}, "good"),
+        ({"state": "running", "health": "healthy"}, "good"),
+        ({"state": "running", "health": "unhealthy"}, "bad"),
+        ({"state": "running", "health": "starting"}, "new"),
+        ({"state": "exited", "exit_code": 137, "health": "healthy"}, "bad"),
+        # It ended as it should.
+        ({"state": "exited", "exit_code": 0}, "quiet"),
+        ({"state": "of-a-later-beacon"}, "quiet"),
+    ],
+)
+def test_what_is_not_well_looks_it(add, browser, service, look):
+    add({"kind": "running", "services": [service]})
+    assert re.findall('class="dot ([^"]*)"', browser.get("/senders/one").text) == [look]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/senders/nobody",
+        "/senders/laptop",
+        "/senders/one%00",
+        "/senders/",
+        "/docs",
+        "/openapi.json",
+        "/static/",
+        "/static/%2e%2e/screen.py",
+    ],
 )
 def test_there_is_no_other_page(owner, browser, put_sender, path):
     put_sender("one", "a secret")

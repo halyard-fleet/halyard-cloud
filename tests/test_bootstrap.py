@@ -128,6 +128,7 @@ def test_from_nothing_and_again_and_the_fast_one(install):
     # It says where the screen is, and it is there.
     [url] = re.findall(r"^The screen is at (http://127.0.0.1:\d+)$", said, re.MULTILINE)
     assert "There is no sender yet." in httpx2.get(url).text
+    assert httpx2.get(f"{url}/static/screen.css").status_code == 200
 
     # It takes what a sender sends, and nothing else had to be run first.
     token, identity = make_sender(install)
