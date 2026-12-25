@@ -4,6 +4,14 @@
 # image every time, and the receiver would be replaced where nothing changed.
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 
+# One receiver has the port at a time. Where that is one `make dev-api` runs,
+# whatever would start another says so, and begins nothing. The brackets keep
+# this from finding itself.
+port = 8765
+dev_api = halyard_cloud.receiver:app --port $(port) --reload
+no_dev_api = @if pgrep -f '[u]vicorn $(dev_api)' >/dev/null; then echo "$(is_running)" >&2; exit 1; fi
+is_running = make dev-api is running. End it with Ctrl-C, then run make $@ again.
+
 # The one command: whatever is there, all of Cloud is up afterwards and as this
 # checkout has it. It needs Docker and make, and may be run at any time.
 #
@@ -16,8 +24,9 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 # removes data.
 #
 # PostgreSQL's image takes the owner's password when the database is first made
-# and never again, so the third line sets the one that is given now.
+# and never again, so the line after it sets the one that is given now.
 bootstrap-up:
+	$(no_dev_api)
 	docker compose build cloud
 	docker compose up -d --wait db
 	printf '%s\n' '\getenv password POSTGRES_PASSWORD' "ALTER ROLE halyard_cloud PASSWORD :'password';" | \
@@ -28,6 +37,7 @@ bootstrap-up:
 
 # Start what is installed, as it is: nothing is built, set up or replaced.
 bootstrap-up-fast:
+	$(no_dev_api)
 	docker compose up -d --wait --no-build --no-recreate
 
 # The receiver from the code of this checkout, started again when the code
@@ -37,13 +47,13 @@ bootstrap-up-fast:
 #
 # Compose reads the passwords, as it does for the rest, and the receiver is
 # given its own only.
-port = 8765
 dev-api:
+	$(no_dev_api)
 	docker compose up -d --wait --no-build --no-recreate db follower
 	docker compose stop receiver
 	HALYARD_CLOUD_RECEIVER_DATABASE_URL="postgresql://halyard_cloud_receiver@$$(docker compose port db 5432)/halyard_cloud" \
 	PGPASSWORD="$$(docker compose config --environment | sed -n 's/^HALYARD_CLOUD_RECEIVER_PASSWORD=//p')" \
-		uv run --locked uvicorn halyard_cloud.receiver:app --port $(port) --reload --reload-dir src
+		uv run --locked uvicorn $(dev_api) --reload-dir src
 
 # Make a sender, or give one a new token in place of the one it has. The token
 # goes into the file and is not shown. The file is made first, for its owner

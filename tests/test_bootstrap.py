@@ -39,7 +39,8 @@ class Install(Project):
         )
 
     def make(self, target):
-        done = self.run("make", target)
+        # A port that no `make dev-api` of a developer's own can have.
+        done = self.run("make", target, "port=0")
         return done.stdout + done.stderr
 
     def owner(self):
@@ -208,6 +209,18 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
         code = checkout / "src/halyard_cloud/receiver.py"
         code.write_text(code.read_text().replace("the token is refused", "changed"))
         wait_for("changed")
+
+        # Whatever would start another receiver says so in one line, beside make's own, and begins nothing.
+        running = install.containers()
+        for target in ("bootstrap-up", "bootstrap-up-fast", "dev-api"):
+            done = subprocess.run(
+                ["make", target, f"port={port}"], cwd=ROOT, env=install.env, capture_output=True, text=True
+            )
+            assert done.returncode != 0 and done.stdout == ""
+            line, makes_own = done.stderr.splitlines()
+            assert line == f"make dev-api is running. End it with Ctrl-C, then run make {target} again."
+            assert makes_own.startswith("make: ***")
+        assert install.containers() == running and refusal() == "changed"
 
         os.killpg(dev_api.pid, signal.SIGINT)
         dev_api.wait(timeout=15)
@@ -381,7 +394,7 @@ def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missin
     env = {**install.env, "COMPOSE_FILE": f"{tmp_path}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"}
     del env[variable]
 
-    done = subprocess.run(["make", target], cwd=tmp_path, env=env, capture_output=True, text=True)
+    done = subprocess.run(["make", target, "port=0"], cwd=tmp_path, env=env, capture_output=True, text=True)
 
     assert done.returncode != 0
     assert f"required variable {variable} is missing a value: see Passwords in README.md" in done.stderr
