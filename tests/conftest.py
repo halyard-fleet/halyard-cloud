@@ -15,11 +15,11 @@ import pytest
 from fastapi.testclient import TestClient
 from project import Project
 
-from halyard_cloud import cli, database, receiver, records
+from halyard_cloud import cli, database, receiver, records, screen
 
 # On this server a role's password is its name.
 OWNER = "halyard_cloud"
-PASSWORDS = {role: role for role in (database.RECEIVER, database.FOLLOWER)}
+PASSWORDS = {role: role for role in cli.PASSWORDS}
 DATABASE = "halyard_cloud_test"
 
 SERVER = Project(
@@ -63,6 +63,7 @@ def owner(own_database, address, monkeypatch):
     monkeypatch.setenv(cli.OWNER_URL, address(OWNER))
     monkeypatch.setenv(receiver.RECEIVER_URL, address(database.RECEIVER))
     monkeypatch.setenv(records.FOLLOWER_URL, address(database.FOLLOWER))
+    monkeypatch.setenv(screen.SCREEN_URL, address(database.SCREEN))
     for role, variable in cli.PASSWORDS.items():
         monkeypatch.setenv(variable, PASSWORDS[role])
     with psycopg.connect(address(OWNER), autocommit=True) as conn:

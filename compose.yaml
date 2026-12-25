@@ -2,8 +2,9 @@
 # up and starts it.
 #
 # The passwords come from the environment, or from a file named .env beside
-# this one, and nothing is done without them. Every port is open to this machine
-# only.
+# this one, and nothing is done without them: what is said where one is missing
+# has the line for development in it, as development.env has. Every port is open
+# to this machine only.
 
 # Whatever the folder of the checkout is called, it is the same install, with
 # the same database.
@@ -15,7 +16,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: halyard_cloud
-      POSTGRES_PASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:?see Passwords in README.md}
+      POSTGRES_PASSWORD: &owner "${HALYARD_CLOUD_OWNER_PASSWORD:?add this line to .env, with a password of your own unless it is for development: HALYARD_CLOUD_OWNER_PASSWORD=halyard_cloud}"
       POSTGRES_DB: halyard_cloud
     ports:
       - "127.0.0.1:54320:5432"
@@ -39,7 +40,7 @@ services:
     entrypoint: ["uvicorn", "halyard_cloud.receiver:app", "--host", "0.0.0.0", "--port", "8765"]
     environment:
       HALYARD_CLOUD_RECEIVER_DATABASE_URL: postgresql://halyard_cloud_receiver@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:?see Passwords in README.md}
+      PGPASSWORD: &receiver "${HALYARD_CLOUD_RECEIVER_PASSWORD:?add this line to .env, with a password of your own unless it is for development: HALYARD_CLOUD_RECEIVER_PASSWORD=halyard_cloud_receiver}"
     ports:
       - "127.0.0.1:8765:8765"
     depends_on:
@@ -60,10 +61,30 @@ services:
     command: ["follow"]
     environment:
       HALYARD_CLOUD_FOLLOWER_DATABASE_URL: postgresql://halyard_cloud_follower@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:?see Passwords in README.md}
+      PGPASSWORD: &follower "${HALYARD_CLOUD_FOLLOWER_PASSWORD:?add this line to .env, with a password of your own unless it is for development: HALYARD_CLOUD_FOLLOWER_PASSWORD=halyard_cloud_follower}"
     depends_on:
       db:
         condition: service_healthy
+
+  screen:
+    image: halyard-cloud
+    pull_policy: never
+    restart: unless-stopped
+    entrypoint: ["uvicorn", "halyard_cloud.screen:app", "--host", "0.0.0.0", "--port", "8766"]
+    environment:
+      HALYARD_CLOUD_SCREEN_DATABASE_URL: postgresql://halyard_cloud_screen@db/halyard_cloud
+      PGPASSWORD: &screen "${HALYARD_CLOUD_SCREEN_PASSWORD:?add this line to .env, with a password of your own unless it is for development: HALYARD_CLOUD_SCREEN_PASSWORD=halyard_cloud_screen}"
+    ports:
+      # It has no login, so it is open to this machine only.
+      - "127.0.0.1:8766:8766"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8766), 2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
 
   # The commands, as the database's owner. It is not started with the rest:
   # docker compose run --rm cloud COMMAND
@@ -79,9 +100,10 @@ services:
       driver: none
     environment:
       HALYARD_CLOUD_OWNER_DATABASE_URL: postgresql://halyard_cloud@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:?see Passwords in README.md}
-      HALYARD_CLOUD_RECEIVER_PASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:?see Passwords in README.md}
-      HALYARD_CLOUD_FOLLOWER_PASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:?see Passwords in README.md}
+      PGPASSWORD: *owner
+      HALYARD_CLOUD_RECEIVER_PASSWORD: *receiver
+      HALYARD_CLOUD_FOLLOWER_PASSWORD: *follower
+      HALYARD_CLOUD_SCREEN_PASSWORD: *screen
     depends_on:
       db:
         condition: service_healthy

@@ -6,6 +6,7 @@ changes the schema puts the schema as it was before into tests/earlier, and the
 upgrade from it is shown here.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -24,7 +25,10 @@ from project import ROOT, Project
 from test_setup import EARLIER, fill
 
 # Passwords as a person might choose them, and not the ones for development.
-OWNER, RECEIVER, FOLLOWER = "o'w@n:e/r", 'r%40 $HOME "x"', "f#o\\l=l&o"
+OWNER, RECEIVER, FOLLOWER, SCREEN = "o'w@n:e/r", 'r%40 $HOME "x"', "f#o\\l=l&o", "s c%r=e#e?n"
+
+# Ports that no `make dev-api` or `make dev-screen` of a developer's own can have.
+PORTS = ("port=0", "screen_port=0")
 
 
 class Install(Project):
@@ -35,12 +39,12 @@ class Install(Project):
                 "HALYARD_CLOUD_OWNER_PASSWORD": OWNER,
                 "HALYARD_CLOUD_RECEIVER_PASSWORD": RECEIVER,
                 "HALYARD_CLOUD_FOLLOWER_PASSWORD": FOLLOWER,
+                "HALYARD_CLOUD_SCREEN_PASSWORD": SCREEN,
             },
         )
 
     def make(self, target):
-        # A port that no `make dev-api` of a developer's own can have.
-        done = self.run("make", target, "port=0")
+        done = self.run("make", target, *PORTS)
         return done.stdout + done.stderr
 
     def owner(self):
@@ -113,12 +117,18 @@ def test_an_install_from_before_is_brought_up_to_date(install, before):
     token, identity = make_sender(install)
     assert install.send(token, b'{"id":"1"}') == {"sender": identity, "kept": 1}
     assert install.status() == {"one": (5, 2, 2), identity: (1, 1, 0)}
+    # The screen, which is new to it, shows what was there.
+    assert "exited" in httpx2.get(f"http://{install.port('screen', 8766)}/senders/one").text
 
 
 def test_from_nothing_and_again_and_the_fast_one(install):
     said = install.make("bootstrap-up")
     assert "made the role halyard_cloud_receiver" in said
     assert install.status() == {}
+    # It says where the screen is, and it is there.
+    [url] = re.findall(r"^The screen is at (http://127.0.0.1:\d+)$", said, re.MULTILINE)
+    assert "There is no sender yet." in httpx2.get(url).text
+    assert httpx2.get(f"{url}/static/screen.css").status_code == 200
 
     # It takes what a sender sends, and nothing else had to be run first.
     token, identity = make_sender(install)
@@ -146,14 +156,63 @@ def test_from_nothing_and_again_and_the_fast_one(install):
     assert install.containers() == running
 
     logs = install.compose("logs")
-    for secret in (OWNER, RECEIVER, FOLLOWER, token.partition(".")[2]):
+    for secret in (OWNER, RECEIVER, FOLLOWER, SCREEN, token.partition(".")[2]):
         assert secret not in logs
 
 
-def test_the_receiver_from_a_checkout(tmp_path, install):
+class FromCheckout:
+    """`make dev-api` or `make dev-screen`, run in a checkout as it is in a terminal."""
+
+    def __init__(self, target, checkout, env, ports, path):
+        self.output = checkout.parent / f"{target}.txt"
+        self.url = f"http://127.0.0.1:{ports[target]}{path}"
+        with self.output.open("w") as output:
+            # In a process group of its own, as in a terminal, where Ctrl-C reaches all of it.
+            self.process = subprocess.Popen(
+                ["make", target, f"port={ports['dev-api']}", f"screen_port={ports['dev-screen']}"],
+                cwd=checkout,
+                env=env,
+                stdout=output,
+                stderr=output,
+                start_new_session=True,
+            )
+
+    def answer(self):
+        """What it answers to a plain request, or nothing where nothing answers."""
+        try:
+            return httpx2.get(self.url).text
+        except httpx2.TransportError:
+            return ""
+
+    def wait_for(self, words):
+        end = time.monotonic() + 60
+        while words not in self.answer():
+            assert time.monotonic() < end and self.process.poll() is None, self.output.read_text()
+            time.sleep(0.1)
+
+    def press_ctrl_c(self):
+        os.killpg(self.process.pid, signal.SIGINT)
+        self.process.wait(timeout=15)
+        assert self.answer() == ""
+
+    def end(self):
+        if self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.wait()
+
+
+def free_ports(count):
+    with contextlib.ExitStack() as stack:
+        taken = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for each in taken:
+            each.bind(("127.0.0.1", 0))
+        return [each.getsockname()[1] for each in taken]
+
+
+def test_the_receiver_and_the_screen_from_a_checkout(tmp_path, install):
     install.make("bootstrap-up")
     token, identity = make_sender(install)
-    container = install.compose("ps", "-q", "receiver")
+    containers = {service: install.compose("ps", "-q", service) for service in ("receiver", "screen")}
     install.compose("stop")
 
     # A checkout to change the code of, with the passwords in its .env and nowhere else.
@@ -164,79 +223,81 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
         f'HALYARD_CLOUD_OWNER_PASSWORD="{OWNER}"\n'
         f"HALYARD_CLOUD_RECEIVER_PASSWORD='{RECEIVER}'\n"
         f"HALYARD_CLOUD_FOLLOWER_PASSWORD='{FOLLOWER}'\n"
+        f"HALYARD_CLOUD_SCREEN_PASSWORD='{SCREEN}'\n"
     )
     env = {name: value for name, value in install.env.items() if not name.startswith("HALYARD_CLOUD_")}
     env["COMPOSE_FILE"] = f"{checkout}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"
-    with socket.socket() as free:
-        free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
-    url = f"http://127.0.0.1:{port}/v1/records"
-    said = tmp_path / "said"
+    ports = dict(zip(("dev-api", "dev-screen"), free_ports(2)))
 
-    def refusal():
-        """What it answers without a token, or None where nothing answers."""
-        try:
-            return httpx2.post(url).json()["error"]
-        except httpx2.TransportError:
-            return None
+    def change(file, old, new):
+        code = checkout / "src/halyard_cloud" / file
+        assert old in code.read_text()
+        code.write_text(code.read_text().replace(old, new))
 
-    def wait_for(answer):
-        end = time.monotonic() + 60
-        while refusal() != answer:
-            assert time.monotonic() < end and dev_api.poll() is None, said.read_text()
-            time.sleep(0.1)
+    def running():
+        return set(install.compose("ps", "--services").split())
 
-    with said.open("w") as output:
-        # In a process group of its own, as in a terminal, where Ctrl-C reaches all of it.
-        dev_api = subprocess.Popen(
-            ["make", "dev-api", f"port={port}"],
-            cwd=checkout,
-            env=env,
-            stdout=output,
-            stderr=output,
-            start_new_session=True,
-        )
+    def make(target):
+        """What a target says on each of its two outputs, given the ports that are in use."""
+        given = (f"port={ports['dev-api']}", f"screen_port={ports['dev-screen']}")
+        done = subprocess.run(["make", target, *given], cwd=ROOT, env=install.env, capture_output=True, text=True)
+        return done.returncode, done.stdout, done.stderr.splitlines()
+
+    def refused(target, by):
+        """It says in one line, beside make's own, what runs and how to go on, and begins nothing."""
+        before = install.containers()
+        code, out, (line, makes_own) = make(target)
+        assert code != 0 and out == "" and makes_own.startswith("make: ***")
+        assert line == f"make {by} is running. End it with Ctrl-C, then run make {target} again."
+        assert install.containers() == before
+
+    everything = set(install.compose("config", "--services").split())
+    started = []
     try:
-        wait_for("the token is refused")
+        api = FromCheckout("dev-api", checkout, env, ports, "/v1/records")
+        started.append(api)
+        # It answers there, and to another method than this it would answer more.
+        api.wait_for("Method Not Allowed")
         # It is there in the container's place, with all the rest, and what it takes gets into the table.
-        rest = set(install.compose("config", "--services").split()) - {"receiver"}
-        assert set(install.compose("ps", "--services").split()) == rest
-        answer = httpx2.post(url, content=b'{"id":"1"}', headers={"Authorization": f"Bearer {token}"})
-        assert answer.json() == {"sender": identity, "kept": 1}
+        assert running() == everything - {"receiver"}
+        sent = httpx2.post(api.url, content=b'{"id":"1"}', headers={"Authorization": f"Bearer {token}"})
+        assert sent.json() == {"sender": identity, "kept": 1}
         assert install.status() == {identity: (1, 1, 0)}
+        for target in ("bootstrap-up", "bootstrap-up-fast", "dev-api"):
+            refused(target, by="dev-api")
+
+        # The screen beside it: neither brings back the container the other is there in place of.
+        screen = FromCheckout("dev-screen", checkout, env, ports, "/")
+        started.append(screen)
+        screen.wait_for(identity)
+        assert running() == everything - {"receiver", "screen"}
+        refused("dev-screen", by="dev-screen")
 
         # It is the checkout's code, and a change of it is there without a new start.
-        code = checkout / "src/halyard_cloud/receiver.py"
-        code.write_text(code.read_text().replace("the token is refused", "changed"))
-        wait_for("changed")
+        # Each starts again at a change of either file, and may not see one that is
+        # made while it does, so both are made at once.
+        post = '@app.post("/v1/records")'
+        change("receiver.py", post, f'@app.get("/v1/records")\ndef changed():\n    return "changed"\n\n\n{post}')
+        change("screen.py", "Every time is in UTC.", "changed too")
+        api.wait_for("changed")
+        screen.wait_for("changed too")
 
-        # Whatever would start another receiver says so in one line, beside make's own, and begins nothing.
-        running = install.containers()
-        for target in ("bootstrap-up", "bootstrap-up-fast", "dev-api"):
-            done = subprocess.run(
-                ["make", target, f"port={port}"], cwd=ROOT, env=install.env, capture_output=True, text=True
-            )
-            assert done.returncode != 0 and done.stdout == ""
-            line, makes_own = done.stderr.splitlines()
-            assert line == f"make dev-api is running. End it with Ctrl-C, then run make {target} again."
-            assert makes_own.startswith("make: ***")
-        assert install.containers() == running and refusal() == "changed"
-
-        os.killpg(dev_api.pid, signal.SIGINT)
-        dev_api.wait(timeout=15)
-        assert refusal() is None
+        api.press_ctrl_c()
+        for target in ("bootstrap-up", "bootstrap-up-fast"):
+            refused(target, by="dev-screen")
+        screen.press_ctrl_c()
     finally:
-        if dev_api.poll() is None:
-            os.killpg(dev_api.pid, signal.SIGKILL)
-            dev_api.wait()
+        for each in started:
+            each.end()
 
-    # The one in the container is brought back, and is the one it was.
+    # The ones in containers are brought back, and are the ones they were.
     install.make("bootstrap-up-fast")
-    assert install.compose("ps", "-q", "receiver") == container
+    assert {service: install.compose("ps", "-q", service) for service in containers} == containers
     assert install.send(token, b'{"id":"2"}') == {"sender": identity, "kept": 1}
 
-    for secret in (OWNER, RECEIVER, FOLLOWER, token.partition(".")[2]):
-        assert secret not in said.read_text()
+    for each in started:
+        for secret in (OWNER, RECEIVER, FOLLOWER, SCREEN, token.partition(".")[2]):
+            assert secret not in each.output.read_text()
 
 
 def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
@@ -337,6 +398,7 @@ def test_all_data_is_in_a_volume_with_a_name(install):
         "db": {"/var/lib/postgresql": "halyard-cloud-test-install_db"},
         "receiver": {},
         "follower": {},
+        "screen": {},
     }
 
 
@@ -394,8 +456,8 @@ def test_a_checkout_in_another_folder_is_the_same_install(elsewhere):
     }
 
 
-@pytest.mark.parametrize("missing", ["OWNER", "RECEIVER", "FOLLOWER"])
-@pytest.mark.parametrize("target", ["bootstrap-up", "bootstrap-up-fast", "dev-api"])
+@pytest.mark.parametrize("missing", ["OWNER", "RECEIVER", "FOLLOWER", "SCREEN"])
+@pytest.mark.parametrize("target", ["bootstrap-up", "bootstrap-up-fast", "dev-api", "dev-screen"])
 def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missing):
     # A checkout with no .env, where a developer's own has one.
     for name in ("compose.yaml", "Makefile"):
@@ -404,10 +466,14 @@ def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missin
     env = {**install.env, "COMPOSE_FILE": f"{tmp_path}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"}
     del env[variable]
 
-    done = subprocess.run(["make", target, "port=0"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    done = subprocess.run(["make", target, *PORTS], cwd=tmp_path, env=env, capture_output=True, text=True)
 
     assert done.returncode != 0
-    assert f"required variable {variable} is missing a value: see Passwords in README.md" in done.stderr
+    # It ends with the line to add, whole, as development.env has it.
+    said, _, line = done.stderr.partition(" is missing a value: add this line to .env, with a password of your own")
+    assert said.endswith(f"required variable {variable}")
+    line = line.splitlines()[0].partition(" unless it is for development: ")[2]
+    assert line.startswith(f"{variable}=") and line in (ROOT / "development.env").read_text().splitlines()
     assert install.left() == []
 
 
