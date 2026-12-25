@@ -14,9 +14,14 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 # The follower is stopped first, so that none of an earlier version writes to
 # the tables of a later one. The receiver goes on taking lines. No line here
 # removes data.
+#
+# PostgreSQL's image takes the owner's password when the database is first made
+# and never again, so the third line sets the one that is given now.
 bootstrap-up:
 	docker compose build cloud
 	docker compose up -d --wait db
+	printf '%s\n' '\getenv password POSTGRES_PASSWORD' "ALTER ROLE halyard_cloud PASSWORD :'password';" | \
+		docker compose exec -T db psql -q -U halyard_cloud -v ON_ERROR_STOP=1
 	docker compose stop follower
 	docker compose run --rm -T cloud setup
 	docker compose up -d --wait

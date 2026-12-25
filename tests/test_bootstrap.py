@@ -42,7 +42,12 @@ class Install(Project):
     def owner(self):
         host, port = self.port("db", 5432).split(":")
         return psycopg.connect(
-            host=host, port=port, user="halyard_cloud", password=OWNER, dbname="halyard_cloud", autocommit=True
+            host=host,
+            port=port,
+            user="halyard_cloud",
+            password=self.env["HALYARD_CLOUD_OWNER_PASSWORD"],
+            dbname="halyard_cloud",
+            autocommit=True,
         )
 
     def send(self, token, *lines):
@@ -86,15 +91,17 @@ def make_sender(install):
 
 @pytest.mark.parametrize("before", sorted(file.name for file in EARLIER.iterdir()))
 def test_an_install_from_before_is_brought_up_to_date(install, before):
+    # Each role with the password it had, which is not the one it is to have.
+    install.env["HALYARD_CLOUD_OWNER_PASSWORD"] = "an earlier one"
     install.compose("up", "-d", "--wait", "db")
     with install.owner() as conn:
-        # Each role with the password it had, which is not the one it is to have.
         conn.execute("CREATE ROLE halyard_cloud_receiver LOGIN PASSWORD 'an earlier one'")
         if before != "1-receiver.sql":
             conn.execute("CREATE ROLE halyard_cloud_follower LOGIN PASSWORD 'an earlier one'")
         conn.execute((EARLIER / before).read_text())
         fill(conn)
 
+    install.env["HALYARD_CLOUD_OWNER_PASSWORD"] = OWNER
     install.make("bootstrap-up")
 
     # What it held is there and has been read, and it takes more.
@@ -181,13 +188,14 @@ def test_nothing_is_left_behind_where_a_test_fails(tmp_path, install):
 
 @pytest.fixture
 def elsewhere(tmp_path):
-    """A checkout in a folder of another name, with nothing about Cloud in the environment."""
+    """A checkout in a folder of another name, with its settings in .env and none in the environment."""
     folder = tmp_path / "another-name"
     folder.mkdir()
-    for name in ("compose.yaml", "Dockerfile", "Makefile"):
-        shutil.copy(ROOT / name, folder)
+    shutil.copy(ROOT / "compose.yaml", folder)
     env = {name: value for name, value in os.environ.items() if not name.startswith(("HALYARD_CLOUD_", "COMPOSE_"))}
-    (folder / ".env").write_text("HALYARD_CLOUD_PYTHON_IMAGE=registry.example.com/python:pinned\n")
+    (folder / ".env").write_text(
+        (ROOT / "development.env").read_text() + "HALYARD_CLOUD_PYTHON_IMAGE=registry.example.com/python:pinned\n"
+    )
 
     def compose(*arguments):
         return subprocess.run(["docker", "compose", *arguments], cwd=folder, env=env, capture_output=True, text=True)
@@ -206,6 +214,23 @@ def test_a_checkout_in_another_folder_is_the_same_install(elsewhere):
     assert config["services"]["cloud"]["build"]["args"] == {
         "HALYARD_CLOUD_PYTHON_IMAGE": "registry.example.com/python:pinned"
     }
+
+
+@pytest.mark.parametrize("missing", ["OWNER", "RECEIVER", "FOLLOWER"])
+@pytest.mark.parametrize("target", ["bootstrap-up", "bootstrap-up-fast"])
+def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missing):
+    # A checkout with no .env, where a developer's own has one.
+    for name in ("compose.yaml", "Makefile"):
+        shutil.copy(ROOT / name, tmp_path)
+    variable = f"HALYARD_CLOUD_{missing}_PASSWORD"
+    env = {**install.env, "COMPOSE_FILE": f"{tmp_path}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"}
+    del env[variable]
+
+    done = subprocess.run(["make", target], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    assert done.returncode != 0
+    assert f"required variable {variable} is missing a value: see Passwords in README.md" in done.stderr
+    assert install.left() == []
 
 
 def test_the_tests_run_on_the_python_the_image_is_made_from():

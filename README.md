@@ -20,7 +20,7 @@ that table yet.
 
 ## Running it
 
-It needs Docker and make.
+It needs Docker and make, and [three passwords](#passwords).
 
 ```
 make bootstrap-up
@@ -52,9 +52,8 @@ HALYARD_CLOUD_PYTHON_IMAGE=python:3.14-slim
 
 ### Passwords
 
-The database has three, one for each role. Without them it is an install for development, with
-passwords that are in this repository and are no secret. For any other, give it its own before the
-first time, in the environment or in a file named `.env` beside `compose.yaml`:
+The database has three, one for each role, and `make bootstrap-up` does nothing without them. Give
+them in the environment or in a file named `.env` beside `compose.yaml`:
 
 ```
 HALYARD_CLOUD_OWNER_PASSWORD='…'
@@ -62,8 +61,13 @@ HALYARD_CLOUD_RECEIVER_PASSWORD='…'
 HALYARD_CLOUD_FOLLOWER_PASSWORD='…'
 ```
 
-The receiver's and the follower's can be changed there later, with `make bootstrap-up` after it. The
-owner's is set when the database is first made; to change it later, change it in PostgreSQL too.
+For development there are three that are in this repository and are no secret:
+
+```
+cp development.env .env
+```
+
+To change one, change it there and run `make bootstrap-up`.
 
 ### Senders, and what has arrived
 
