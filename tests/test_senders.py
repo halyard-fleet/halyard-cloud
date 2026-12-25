@@ -75,11 +75,11 @@ def test_the_commands_say_so_when_they_have_no_address(monkeypatch, capsys):
     assert cli.OWNER_URL in printed.err
 
 
-def test_making_the_tables_again_changes_nothing(owner, make_sender, capsys):
+def test_setting_the_database_up_again_changes_no_sender(owner, make_sender, capsys):
     identity, _ = make_sender()
     before = owner.execute("SELECT senders::text FROM senders").fetchall()
-    assert cli.main(["make-tables"]) == 0
-    assert cli.main(["make-tables"]) == 0
+    assert cli.main(["setup"]) == 0
+    assert cli.main(["setup"]) == 0
     assert owner.execute("SELECT senders::text FROM senders").fetchall() == before
     assert identity in before[0][0]
 

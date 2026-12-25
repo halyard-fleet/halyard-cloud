@@ -1,0 +1,7 @@
+# Only what the image is made of; a file with passwords is not sent along.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src
+**/__pycache__

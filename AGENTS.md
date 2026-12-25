@@ -26,11 +26,23 @@ author.
 - Ask before you decide something the task leaves open.
 - Report what you built, what you ran and how it ended, and what you did not do.
 
+## Setting up
+
+- `make bootstrap-up` is the one command that installs and upgrades. A branch that needs a new step
+  of setting up adds it there, and gives nobody a command to run beside it.
+
+## Changing the schema
+
+- A change is a new numbered step in `src/halyard_cloud/schema/`. A step that is on a development
+  branch is not changed any more.
+- A branch that changes the schema shows with a test that `make bootstrap-up` brings an install made
+  before it up to date, with the rows it held.
+
 ## Checking the work
 
 The tests run against a real PostgreSQL, the one the Compose file brings up:
 
 ```
-docker compose up -d --wait
+docker compose up -d --wait db
 uv run pytest
 ```

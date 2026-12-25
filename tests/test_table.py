@@ -49,6 +49,12 @@ def follow(follower_role):
 
 
 @pytest.fixture
+def unreadable(owner):
+    """Which lines of the log were read and are no record."""
+    return lambda: owner.execute("SELECT log_id, sender FROM unreadable ORDER BY log_id").fetchall()
+
+
+@pytest.fixture
 def states(table):
     """What `state` each record has in the table, by sender and id."""
     return lambda: {(row[0], row[1]): row[4].get("state") for row in table()}
@@ -114,16 +120,17 @@ NOT_RECORDS = {
 
 
 @pytest.mark.parametrize("bad", NOT_RECORDS.values(), ids=NOT_RECORDS.keys())
-def test_a_line_that_is_no_record_goes_no_further_and_stops_nothing(add, follow, states, log, bad):
+def test_a_line_that_is_no_record_is_noted_and_stops_nothing(add, follow, states, unreadable, log, bad):
     add(line("before", state="b"), bad, line("after", state="a"))
 
     follow()
 
     assert states() == {("one", "before"): "b", ("one", "after"): "a"}
+    assert unreadable() == [(2, "one")]
     assert ("one", bad) in log()
 
 
-def test_many_lines_that_are_no_record_do_not_hide_the_ones_that_are(add, follow, states):
+def test_many_lines_that_are_no_record_do_not_hide_the_ones_that_are(add, follow, states, unreadable):
     lines = []
     for n in range(20):
         lines += [line(str(n), state=n), *NOT_RECORDS.values()]
@@ -132,6 +139,8 @@ def test_many_lines_that_are_no_record_do_not_hide_the_ones_that_are(add, follow
     follow()
 
     assert states() == {("one", str(n)): n for n in range(20)}
+    each = 1 + len(NOT_RECORDS)
+    assert unreadable() == [(n, "one") for n in range(1, 20 * each + 1) if n % each != 1]
 
 
 @pytest.mark.parametrize("id", ["a", "a" * 128, "\u00e9" * 128, "\U0001f6a2" * 128, " ", "'; --"])
@@ -293,7 +302,7 @@ def test_a_request_that_was_given_up_leaves_a_gap_and_stops_nothing(add, follow,
     assert states() == {("one", "1"): 1, ("one", "2"): 2}
 
 
-def test_no_line_is_lost_where_many_are_added_at_once(add, follow, database, states):
+def test_no_line_is_lost_where_many_are_added_at_once(add, follow, states):
     add(sender="one")
     writers, requests = 4, 60
 
@@ -363,9 +372,9 @@ def test_the_program_follows_what_the_receiver_keeps(client, make_sender, table)
 # Building it again
 
 
-def test_building_it_again_gives_the_same_table(add, follow, owner, table):
+def test_building_it_again_gives_the_same_table(add, follow, owner, table, unreadable):
     chance = random.Random(20260304)
-    expected = {}
+    expected, no_records = {}, []
     log_id = 0
     for _ in range(12):
         for sender in ("one", "two", "three"):
@@ -374,6 +383,7 @@ def test_building_it_again_gives_the_same_table(add, follow, owner, table):
                 log_id += 1
                 if chance.random() < 0.1:
                     lines.append(chance.choice(list(NOT_RECORDS.values())))
+                    no_records.append((log_id, sender))
                     continue
                 id, minutes = str(chance.randrange(80)), chance.choice([None, *range(12)])
                 record = {"id": id, "kind": chance.choice(["running", "from-later"]), "state": log_id}
@@ -390,12 +400,14 @@ def test_building_it_again_gives_the_same_table(add, follow, owner, table):
     followed = table()
     assert {(row[0], row[1]): row[4] for row in followed} == {key: record for key, (_, record) in expected.items()}
     assert len(followed) > 200
+    assert unreadable() == no_records
 
     # Built again over what is there, over what somebody spoiled, and over nothing.
-    for spoil in ("SELECT", "UPDATE records SET kind = 'spoiled', time = 'infinity'", "DELETE FROM records"):
+    for spoil in ("SELECT", "UPDATE records SET kind = 'spoiled', time = 'infinity'", "TRUNCATE records, unreadable"):
         owner.execute(spoil)
         assert cli.main(["rebuild"]) == 0
         assert table() == followed
+        assert unreadable() == no_records
 
 
 def test_it_is_built_as_far_as_the_follower_has_read(add, follow, states, capsys):
@@ -466,15 +478,30 @@ def test_lines_that_are_badly_written_are_refused(lines):
     assert end.value.code == 2
 
 
-def test_making_the_tables_again_changes_nothing(add, follow, owner, table):
-    add(line("1"))
+# What the status command says
+
+
+def test_the_status_of_each_sender(add, put_sender, follow, owner, capsys):
+    add(line("1", time=at(1)), line("1", time=at(2)), line("2"), b"no record", b"nor this", sender="one")
+    add(line("1"), b"left out, and so not read", sender="another-sender")
+    put_sender("silent", "a secret")
+    owner.execute("INSERT INTO left_out (sender, lines) VALUES ('another-sender', '[7,7]')")
+    owner.execute("UPDATE log SET arrived_at = '2026-03-04T13:15:02.9+03:00'::timestamptz - (id % 5) * interval '1 day'")
+    owner.execute("UPDATE senders SET name = 'a web server' WHERE identity = 'one'")
     follow()
-    before = table()
+    # Not read yet: it is in the count of lines and in no other.
+    add(b"no record, and arrived since", sender="another-sender")
+    owner.execute("UPDATE log SET arrived_at = '2026-03-05T00:00:00Z' WHERE id = 8")
+    capsys.readouterr()
 
-    assert cli.main(["make-tables"]) == 0
+    assert cli.main(["status"]) == 0
 
-    assert table() == before
-    assert owner.execute("SELECT read_to FROM follower").fetchall() == [(1,)]
+    assert capsys.readouterr().out == (
+        "SENDER          LINES  RECORDS  UNREADABLE  LAST ARRIVAL          NAME\n"
+        "another-sender      3        1           0  2026-03-05T00:00:00Z  put by a test\n"
+        "one                 5        2           2  2026-03-04T10:15:02Z  a web server\n"
+        "silent              0        0           0  never                 put by a test\n"
+    )
 
 
 # What the follower may do
@@ -487,6 +514,7 @@ NOT_ALLOWED = {
     "read-a-digest": "SELECT secret_sha256 FROM senders",
     "read-the-senders": "SELECT identity FROM senders",
     "remove-a-record": "DELETE FROM records",
+    "forget-a-line-that-is-no-record": "DELETE FROM unreadable",
     "empty-the-table": "TRUNCATE records",
     "leave-a-line-out": "INSERT INTO left_out (sender, lines) VALUES ('one', '(,)')",
     "put-a-line-back": "DELETE FROM left_out",
@@ -502,7 +530,7 @@ def test_the_followers_role_may_do_nothing_else(add, follower_role, statement):
         follower_role.execute(statement)
 
 
-@pytest.mark.parametrize("name", ["records", "left_out", "follower"])
+@pytest.mark.parametrize("name", ["records", "unreadable", "left_out", "follower", "steps"])
 def test_the_receivers_role_cannot_reach_what_is_made_from_the_log(receiver_role, name):
     for statement in (f"SELECT * FROM {name}", f"INSERT INTO {name} DEFAULT VALUES", f"DELETE FROM {name}"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
