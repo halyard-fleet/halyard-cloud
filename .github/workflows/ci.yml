@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "dev/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # main and dev/** require a check of exactly this name.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        # The range pyproject.toml gives for uv_build.
+        run: pipx install "uv>=0.11.7,<0.12"
+
+      - name: Test
+        run: uv run --locked pytest
