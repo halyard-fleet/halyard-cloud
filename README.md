@@ -10,8 +10,7 @@ Early. What exists is the receiver, which knows its senders, takes their lines a
 in a log; and the follower, which reads the log and keeps the table Cloud reads from. Nothing reads
 that table yet.
 
-- **Senders.** A table of who may send, and a command that makes a sender and prints its token
-  once.
+- **Senders.** A table of who may send, and commands that make a sender and renew its token.
 - **The log.** One table that is only ever added to: who sent a line, when it arrived, and the
   line as it came.
 - **The receiver.** One address, `POST /v1/records`. It adds to the log and does nothing else.
@@ -71,26 +70,13 @@ cp development.env .env
 
 To change one, change it there and run `make bootstrap-up`.
 
-### Senders, and what has arrived
+### Senders and their tokens
 
-The commands run in a container too. This makes a sender and prints its token, this once:
+Making a sender, and all there is to its token: [docs/tokens.md](docs/tokens.md).
 
-```
-docker compose run --rm -T cloud make-sender beacon "a web server"
-```
+### What has arrived
 
-The token is all it prints on its standard output, so `TOKEN=$(…)` around it keeps it off the
-screen. With it:
-
-```
-printf '%s\n' '{"id":"1","kind":"deployed"}' '{"id":"2","kind":"running"}' |
-  curl -sS http://127.0.0.1:8765/v1/records \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Content-Type: application/x-ndjson" \
-    --data-binary @-
-```
-
-The answer names the sender and says `"kept":2`. What each sender has sent:
+What each sender has sent:
 
 ```
 make status
@@ -100,21 +86,7 @@ It prints a line for each: how many lines of its the log holds, how many records
 many of its lines were read and are no record, how many of its records have no time, as they give
 none or one that cannot be read, and when the last line arrived, in UTC. A line that the follower has
 not read yet, or that is left out, is in the first count only. Which lines are no record is in the
-table `unreadable`, by their ids in `log`.
-
-### Where the token goes
-
-The token is given to the sender's installation. For Beacon, its installation document says where it
-is put. Where one person runs Cloud and another installs Beacon, how the token gets from the one to
-the other is theirs to arrange. It should not go through a channel that keeps it.
-
-### What stands in front of the receiver
-
-Beacon sends to https only, and the receiver speaks plain HTTP. Between the two there has to be
-something that ends the TLS and passes the request on as it came. Cloud does not bring it: the path
-to the receiver is for whoever installs Cloud to choose.
-
-Whatever stands there sees every token. It must not log the `Authorization` header.
+table `unreadable`, by their ids in `log`. Senders that have sent nothing yet are named again below.
 
 ## The request and the answer
 
@@ -127,7 +99,15 @@ Content-Type: application/x-ndjson
 {"id":"…","kind":"running", …}
 ```
 
-One JSON object a line, 1 MiB a request at most.
+One JSON object a line, 1 MiB a request at most. By hand, with a token that is in a file:
+
+```
+printf '%s\n' '{"id":"1","kind":"deployed"}' '{"id":"2","kind":"running"}' |
+  curl -sS http://127.0.0.1:8765/v1/records \
+    -H "Authorization: Bearer $(cat "$HOME/web-server.token")" \
+    -H "Content-Type: application/x-ndjson" \
+    --data-binary @-
+```
 
 | Cloud answers | It means |
 |---|---|
@@ -167,17 +147,6 @@ The receiver keeps any line. For a line to go further than the log, it keeps to 
 
 So a line that comes twice, or late with an older state, is in the log and changes nothing in the
 table.
-
-## Senders and tokens
-
-A token is written `identity.secret`, and is cut at its first dot.
-
-- The identity says which sender it is. Cloud makes it; it uses letters, digits, `-` and `_`, 64
-  at most, and may be shown anywhere.
-- The secret has no spaces and is 512 at most. Cloud makes it from 32 random bytes, prints it
-  once, and keeps only its SHA-256 digest. Nothing Cloud holds can be used to send.
-
-A sender also has a kind, `beacon` or `fleet`, and a name for people.
 
 ## What the database holds
 

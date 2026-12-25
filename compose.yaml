@@ -74,6 +74,9 @@ services:
       args: [HALYARD_CLOUD_PYTHON_IMAGE]
     image: halyard-cloud
     profiles: [commands]
+    # What a command prints may be a token, and Docker would write it to a log.
+    logging:
+      driver: none
     environment:
       HALYARD_CLOUD_OWNER_DATABASE_URL: postgresql://halyard_cloud@db/halyard_cloud
       PGPASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:?see Passwords in README.md}

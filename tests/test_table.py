@@ -510,7 +510,20 @@ def test_the_status_of_each_sender(add, put_sender, follow, owner, capsys):
         "another-sender      3        1           0        1  2026-03-05T00:00:00Z  put by a test\n"
         "one                 5        2           2        1  2026-03-04T10:15:02Z  a web server\n"
         "silent              0        0           0        0  never                 put by a test\n"
+        "\n"
+        "Nothing has arrived yet from these. What to look at is in docs/tokens.md:\n"
+        "  silent  put by a test\n"
     )
+
+
+def test_the_status_names_no_sender_again_where_all_have_sent(add, follow, capsys):
+    add(b"no record")
+    follow()
+    capsys.readouterr()
+
+    assert cli.main(["status"]) == 0
+
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ["SENDER", "one"]
 
 
 # What the follower may do
