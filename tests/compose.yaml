@@ -1,5 +1,5 @@
-# Laid over compose.yaml by test_bootstrap.py, so that the tests' own install
-# stands beside a developer's: an image of its own, and any port that is free.
+# Laid over compose.yaml by tests/project.py, so that what the tests bring up
+# stands beside a developer's own: another image, and any port that is free.
 services:
   db:
     ports: !override ["127.0.0.1::5432"]

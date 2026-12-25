@@ -1,0 +1,3 @@
+# What the tests run on: the same Python as the image is made from, which is
+# the default in Dockerfile.
+3.14

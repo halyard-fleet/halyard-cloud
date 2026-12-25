@@ -20,7 +20,7 @@ that table yet.
 
 ## Running it
 
-It needs Docker and make.
+It needs Docker and make, and [three passwords](#passwords).
 
 ```
 make bootstrap-up
@@ -35,14 +35,25 @@ The receiver is then at `http://127.0.0.1:8765/v1/records`, open to this machine
 database is. To start what is installed without setting anything up, as after `docker compose stop`:
 
 ```
-make boot-up-fast
+make bootstrap-up-fast
+```
+
+The database is in the Docker volume `halyard-cloud_db`, whatever the folder of the checkout is
+called, and neither command removes it.
+
+### The Python it is made from
+
+The image is made from `python:3.14-slim`. To make it from another tag, such as one the machine has
+already, name it in the environment or in a file named `.env` beside `compose.yaml`:
+
+```
+HALYARD_CLOUD_PYTHON_IMAGE=python:3.14-slim
 ```
 
 ### Passwords
 
-The database has three, one for each role. Without them it is an install for development, with
-passwords that are in this repository and are no secret. For any other, give it its own before the
-first time, in the environment or in a file named `.env` beside `compose.yaml`:
+The database has three, one for each role, and `make bootstrap-up` does nothing without them. Give
+them in the environment or in a file named `.env` beside `compose.yaml`:
 
 ```
 HALYARD_CLOUD_OWNER_PASSWORD='…'
@@ -50,8 +61,13 @@ HALYARD_CLOUD_RECEIVER_PASSWORD='…'
 HALYARD_CLOUD_FOLLOWER_PASSWORD='…'
 ```
 
-The receiver's and the follower's can be changed there later, with `make bootstrap-up` after it. The
-owner's is set when the database is first made; to change it later, change it in PostgreSQL too.
+For development there are three that are in this repository and are no secret:
+
+```
+cp development.env .env
+```
+
+To change one, change it there and run `make bootstrap-up`.
 
 ### Senders, and what has arrived
 
@@ -205,15 +221,13 @@ later building, and is listed each time. `--put-back`, in the same words, undoes
 
 ## Tests
 
-They run against the PostgreSQL the Compose file brings up, in databases of their own that they
-make and remove, and need [uv](https://docs.astral.sh/uv/) beside Docker and make. Some put the two
-roles aside for a moment, and a receiver or a follower that starts just then is refused.
-`tests/test_bootstrap.py` makes whole installs, beside the one that is there.
-
 ```
-docker compose up -d --wait db
 uv run pytest
 ```
+
+They need Docker, make and [uv](https://docs.astral.sh/uv/). They run against a real PostgreSQL, and
+make whole installs too, in Compose projects of their own that stand beside any other install and are
+removed afterwards, whether the tests pass or not: containers, volumes and images.
 
 ## Not here yet
 

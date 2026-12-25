@@ -11,7 +11,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from conftest import FOLLOWER, OWNER, PASSWORDS, RECEIVER
+from conftest import OWNER, PASSWORDS
 
 from halyard_cloud import cli, database, records
 
@@ -20,40 +20,29 @@ EARLIER = Path(__file__).parent / "earlier"
 
 
 @pytest.fixture
-def empty(server, monkeypatch):
+def empty(server, address, monkeypatch):
     """An empty database, with the commands pointed at it, and the owner's connection to it."""
-    server.execute(f"DROP DATABASE IF EXISTS {NAME} WITH (FORCE)")
     server.execute(f"CREATE DATABASE {NAME}")
-    monkeypatch.setenv(cli.OWNER_URL, OWNER + NAME)
+    monkeypatch.setenv(cli.OWNER_URL, address(OWNER, NAME))
     for role, variable in cli.PASSWORDS.items():
         monkeypatch.setenv(variable, PASSWORDS[role])
-    with psycopg.connect(OWNER + NAME, autocommit=True) as conn:
+    with psycopg.connect(address(OWNER, NAME), autocommit=True) as conn:
         yield conn
     server.execute(f"DROP DATABASE {NAME} WITH (FORCE)")
 
 
 @pytest.fixture
 def no_roles(server, empty, today):
-    """A server without the two roles. Roles are the whole server's, so a
-    developer's own are put aside under another name, and put back."""
-
-    def put_back():
-        for role in PASSWORDS:
-            if exists(server, f"{role}_aside"):
-                if exists(server, role):
-                    empty.execute(f"DROP OWNED BY {role}")
-                    server.execute(f"DROP ROLE {role}")
-                server.execute(f"ALTER ROLE {role}_aside RENAME TO {role}")
-
-    put_back()  # What a run that was cut short left aside.
+    """A server without the two roles. Roles are the whole server's, and the
+    other tests' database needs them: they are put aside under another name."""
     for role in PASSWORDS:
         server.execute(f"ALTER ROLE {role} RENAME TO {role}_aside")
     yield
-    put_back()
-
-
-def exists(conn, role):
-    return conn.execute("SELECT count(*) FROM pg_roles WHERE rolname = %s", (role,)).fetchone() == (1,)
+    for role in PASSWORDS:
+        if server.execute("SELECT count(*) FROM pg_roles WHERE rolname = %s", (role,)).fetchone() == (1,):
+            empty.execute(f"DROP OWNED BY {role}")
+            server.execute(f"DROP ROLE {role}")
+        server.execute(f"ALTER ROLE {role}_aside RENAME TO {role}")
 
 
 def shape(conn):
@@ -102,7 +91,7 @@ def digests(conn):
     ).fetchall()
 
 
-def test_an_empty_database_on_a_server_without_the_roles(empty, no_roles, today, capsys):
+def test_an_empty_database_on_a_server_without_the_roles(empty, no_roles, today, capsys, address):
     assert cli.main(["setup"]) == 0
 
     printed = capsys.readouterr()
@@ -118,9 +107,9 @@ def test_an_empty_database_on_a_server_without_the_roles(empty, no_roles, today,
 
     # Each role gets in with its password, and does its work.
     empty.execute("INSERT INTO senders (identity, secret_sha256, kind, name) VALUES ('one', %s, 'beacon', 'x')", (bytes(32),))
-    with psycopg.connect(RECEIVER + NAME, autocommit=True) as conn:
+    with psycopg.connect(address(database.RECEIVER, NAME), autocommit=True) as conn:
         conn.execute("INSERT INTO log (sender, line) VALUES ('one', %s)", (b'{"id":"1"}',))
-    with psycopg.connect(FOLLOWER + NAME, autocommit=True) as conn:
+    with psycopg.connect(address(database.FOLLOWER, NAME), autocommit=True) as conn:
         records.catch_up(conn)
     assert empty.execute("SELECT id FROM records").fetchall() == [("1",)]
 
@@ -138,10 +127,10 @@ def fill(conn):
         conn.execute("INSERT INTO log (sender, line) VALUES ('one', %s)", (line,))
 
 
-def test_a_second_time_changes_nothing(empty, capsys):
+def test_a_second_time_changes_nothing(empty, capsys, address):
     assert cli.main(["setup"]) == 0
     fill(empty)
-    with psycopg.connect(FOLLOWER + NAME, autocommit=True) as conn:
+    with psycopg.connect(address(database.FOLLOWER, NAME), autocommit=True) as conn:
         records.catch_up(conn)
     before = shape(empty), rows(empty), digests(empty)
     capsys.readouterr()
@@ -152,7 +141,7 @@ def test_a_second_time_changes_nothing(empty, capsys):
     assert (shape(empty), rows(empty), digests(empty)) == before
 
 
-def test_a_database_from_when_there_was_a_receiver_only(empty, no_roles, today, server):
+def test_a_database_from_when_there_was_a_receiver_only(empty, no_roles, today, server, address):
     server.execute("CREATE ROLE halyard_cloud_receiver LOGIN PASSWORD 'halyard_cloud_receiver'")
     empty.execute((EARLIER / "1-receiver.sql").read_text())
     fill(empty)
@@ -164,7 +153,7 @@ def test_a_database_from_when_there_was_a_receiver_only(empty, no_roles, today, 
     after = rows(empty)
     assert (after["senders"], after["log"]) == (before["senders"], before["log"])
     # The follower did not exist, and has it all before it.
-    with psycopg.connect(FOLLOWER + NAME, autocommit=True) as conn:
+    with psycopg.connect(address(database.FOLLOWER, NAME), autocommit=True) as conn:
         records.catch_up(conn)
     assert empty.execute("SELECT id, kind, log_id FROM records ORDER BY id").fetchall() == [("1", "exited", 3), ("2", None, 4)]
     assert empty.execute("SELECT log_id FROM unreadable ORDER BY 1").fetchall() == [(2,), (5,)]
@@ -193,7 +182,7 @@ def test_a_database_from_when_lines_that_are_no_record_were_not_noted(empty, tod
 
 
 @pytest.mark.parametrize("last", range(len(database.steps()) + 1))
-def test_from_every_step_the_tables_come_out_the_same(empty, today, monkeypatch, last):
+def test_from_every_step_the_tables_come_out_the_same(empty, today, monkeypatch, last, address):
     every = database.steps()
     with monkeypatch.context() as then:
         then.setattr(database, "steps", lambda: every[:last])
@@ -201,7 +190,7 @@ def test_from_every_step_the_tables_come_out_the_same(empty, today, monkeypatch,
         # built by the program as it is now: neither belongs to that time.
         then.setattr(database, "_RIGHTS", "SELECT")
         then.setattr(records, "rebuild", lambda conn: (0, 0))
-        with psycopg.connect(OWNER + NAME) as conn:
+        with psycopg.connect(address(OWNER, NAME)) as conn:
             database.set_up(conn, PASSWORDS)
     assert empty.execute("SELECT count(*) FROM steps").fetchone() == (last,)
 
@@ -226,7 +215,7 @@ def test_rights_that_were_lost_are_back_and_others_are_gone(empty, today):
     assert shape(empty) == today
 
 
-def test_a_password_that_is_given_anew_is_set(empty, no_roles, monkeypatch, capsys):
+def test_a_password_that_is_given_anew_is_set(empty, no_roles, monkeypatch, capsys, address):
     assert cli.main(["setup"]) == 0
     before = dict(digests(empty))
     capsys.readouterr()
@@ -240,10 +229,10 @@ def test_a_password_that_is_given_anew_is_set(empty, no_roles, monkeypatch, caps
     )
     after = dict(digests(empty))
     assert after[database.FOLLOWER] == before[database.FOLLOWER]
-    with psycopg.connect(RECEIVER + NAME, password="n@w 'pass%"):
+    with psycopg.connect(address(database.RECEIVER, NAME), password="n@w 'pass%"):
         pass
     with pytest.raises(psycopg.OperationalError):
-        psycopg.connect(RECEIVER + NAME)
+        psycopg.connect(address(database.RECEIVER, NAME))
 
 
 def test_a_setup_that_fails_changes_nothing(empty, monkeypatch, capsys):
@@ -260,12 +249,11 @@ def test_a_setup_that_fails_changes_nothing(empty, monkeypatch, capsys):
     assert (shape(empty), rows(empty)) == before
 
 
-def test_an_owner_who_may_not_make_roles_needs_them_made_and_no_more(empty, server, today, capsys, monkeypatch):
+def test_an_owner_who_may_not_make_roles_needs_them_made_and_no_more(empty, server, today, capsys, monkeypatch, address):
     server.execute("CREATE ROLE halyard_cloud_test_owner LOGIN PASSWORD 'halyard_cloud_test_owner'")
     try:
         server.execute(f"ALTER DATABASE {NAME} OWNER TO halyard_cloud_test_owner")
-        address = OWNER.replace("halyard_cloud:halyard_cloud@", "halyard_cloud_test_owner:halyard_cloud_test_owner@")
-        monkeypatch.setenv(cli.OWNER_URL, address + NAME)
+        monkeypatch.setenv(cli.OWNER_URL, address("halyard_cloud_test_owner", NAME))
 
         assert cli.main(["setup"]) == 0
         capsys.readouterr()

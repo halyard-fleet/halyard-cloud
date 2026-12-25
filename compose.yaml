@@ -2,19 +2,26 @@
 # up and starts it.
 #
 # The passwords come from the environment, or from a file named .env beside
-# this one. The ones written here are for development, and are no secret. Every
-# port is open to this machine only.
+# this one, and nothing is done without them. Every port is open to this machine
+# only.
+
+# Whatever the folder of the checkout is called, it is the same install, with
+# the same database.
+name: halyard-cloud
+
 services:
   db:
     image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: halyard_cloud
-      POSTGRES_PASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:-halyard_cloud}
+      POSTGRES_PASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:?see Passwords in README.md}
       POSTGRES_DB: halyard_cloud
     ports:
       - "127.0.0.1:54320:5432"
     volumes:
+      # The one path this image keeps data in. A path that an image declares
+      # and that is not named here would be given a volume without a name.
       - db:/var/lib/postgresql
     healthcheck:
       # Over TCP: while the database is first being made it answers on its
@@ -32,7 +39,7 @@ services:
     entrypoint: ["uvicorn", "halyard_cloud.receiver:app", "--host", "0.0.0.0", "--port", "8765"]
     environment:
       HALYARD_CLOUD_RECEIVER_DATABASE_URL: postgresql://halyard_cloud_receiver@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:-halyard_cloud_receiver}
+      PGPASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:?see Passwords in README.md}
     ports:
       - "127.0.0.1:8765:8765"
     depends_on:
@@ -53,7 +60,7 @@ services:
     command: ["follow"]
     environment:
       HALYARD_CLOUD_FOLLOWER_DATABASE_URL: postgresql://halyard_cloud_follower@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:-halyard_cloud_follower}
+      PGPASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:?see Passwords in README.md}
     depends_on:
       db:
         condition: service_healthy
@@ -61,17 +68,22 @@ services:
   # The commands, as the database's owner. It is not started with the rest:
   # docker compose run --rm cloud COMMAND
   cloud:
-    build: .
+    build:
+      context: .
+      # Where it is not set, the Dockerfile says which.
+      args: [HALYARD_CLOUD_PYTHON_IMAGE]
     image: halyard-cloud
     profiles: [commands]
     environment:
       HALYARD_CLOUD_OWNER_DATABASE_URL: postgresql://halyard_cloud@db/halyard_cloud
-      PGPASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:-halyard_cloud}
-      HALYARD_CLOUD_RECEIVER_PASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:-halyard_cloud_receiver}
-      HALYARD_CLOUD_FOLLOWER_PASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:-halyard_cloud_follower}
+      PGPASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:?see Passwords in README.md}
+      HALYARD_CLOUD_RECEIVER_PASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:?see Passwords in README.md}
+      HALYARD_CLOUD_FOLLOWER_PASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:?see Passwords in README.md}
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
+  # halyard-cloud_db, after the project. It is not named in full here, so that
+  # the tests' own project has one of its own.
   db:
