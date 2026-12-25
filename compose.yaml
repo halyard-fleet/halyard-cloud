@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:54320:5432"
     volumes:
       - db:/var/lib/postgresql
-      - ./dev/receiver-role.sql:/docker-entrypoint-initdb.d/receiver-role.sql:ro
+      - ./dev/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro
     healthcheck:
       # Over TCP: while the database is first being made it answers on its
       # socket only, and is not ready yet.
