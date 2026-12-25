@@ -1,8 +1,8 @@
 """A sender's token: how one is made, and how one is read.
 
 A token is written ``identity.secret`` and is cut at its first dot. The
-identity says which sender it is and may be shown. The secret is shown once,
-when the sender is made; Cloud keeps its SHA-256 digest and nothing else.
+identity says which sender it is and may be shown. The secret is handed over
+once, when it is made; Cloud keeps its SHA-256 digest and nothing else.
 
 A secret is 32 random bytes that Cloud made, so a plain digest is enough and
 a wrong token costs almost nothing to refuse.
@@ -24,7 +24,12 @@ _SECRET_MOST = 512
 
 def make(kind: str) -> tuple[str, str]:
     """Make a new sender's identity and secret."""
-    return f"{kind}-{secrets.token_hex(5)}", secrets.token_urlsafe(32)
+    return f"{kind}-{secrets.token_hex(5)}", make_secret()
+
+
+def make_secret() -> str:
+    """Make a secret, for a new sender or in place of the one a sender has."""
+    return secrets.token_urlsafe(32)
 
 
 def digest(secret: bytes) -> bytes:

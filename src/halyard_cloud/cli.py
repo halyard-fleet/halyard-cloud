@@ -2,6 +2,7 @@
 
     halyard-cloud setup
     halyard-cloud make-sender {beacon,fleet} NAME
+    halyard-cloud renew-token SENDER
     halyard-cloud follow
     halyard-cloud rebuild [--leave-out LINES] [--put-back LINES]
     halyard-cloud status
@@ -10,6 +11,10 @@
 two roles the passwords in HALYARD_CLOUD_RECEIVER_PASSWORD and
 HALYARD_CLOUD_FOLLOWER_PASSWORD. `make bootstrap-up` runs it, so what a new
 version needs done to an install belongs there.
+
+`make-sender` and `renew-token` print a token on standard output, and nothing
+else there. `make sender` and `make renew-token` run them, and put it into a
+file.
 
 `follow` keeps the table Cloud reads from up to date, and connects as the
 follower's role, at the address in HALYARD_CLOUD_FOLLOWER_DATABASE_URL. The
@@ -37,8 +42,19 @@ PASSWORDS = {
 }
 
 
+class Refused(Exception):
+    """What was asked for is not done. It says why, and what to do."""
+
+
 def make_sender(conn: psycopg.Connection, kind: str, name: str) -> str:
     """Make a sender and return its token, which is kept nowhere."""
+    there = conn.execute("SELECT identity FROM senders WHERE name = %s ORDER BY made_at, identity", (name,)).fetchall()
+    if there:
+        raise Refused(
+            f"there is a sender named {name!r} already, so none was made.\n"
+            "For another sender, give another name. For a new token for one that is there:\n"
+            + "\n".join(f"  make renew-token sender={identity} file=PATH" for (identity,) in there)
+        )
     identity, secret = tokens.make(kind)
     conn.execute(
         "INSERT INTO senders (identity, secret_sha256, kind, name) VALUES (%s, %s, %s, %s)",
@@ -47,8 +63,20 @@ def make_sender(conn: psycopg.Connection, kind: str, name: str) -> str:
     return f"{identity}.{secret}"
 
 
+def renew_token(conn: psycopg.Connection, identity: str) -> str:
+    """Give a sender a new token in place of the one it has, and return it."""
+    secret = tokens.make_secret()
+    changed = conn.execute(
+        "UPDATE senders SET secret_sha256 = %s WHERE identity = %s", (tokens.digest(secret.encode("ascii")), identity)
+    )
+    if changed.rowcount == 0:
+        # What was given is not repeated: it may be a whole token.
+        raise Refused("there is no such sender. The first column of `make status` is what to give.")
+    return f"{identity}.{secret}"
+
+
 def status(conn: psycopg.Connection) -> str:
-    """What each sender has sent, one line a sender."""
+    """What each sender has sent, one line a sender, and who has sent nothing yet."""
     rows = conn.execute(
         """
         SELECT identity, coalesce(lines, 0), coalesce(records, 0), coalesce(unreadable, 0), coalesce(no_time, 0),
@@ -69,11 +97,15 @@ def status(conn: psycopg.Connection) -> str:
         when = f"{last.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}" if last else "never"
         table.append((identity, str(lines), str(count), str(unreadable), str(no_time), when, name))
     widths = [max(len(row[column]) for row in table) for column in range(6)]
-    return "\n".join(
+    said = [
         f"{a:<{widths[0]}}  {b:>{widths[1]}}  {c:>{widths[2]}}  {d:>{widths[3]}}  {e:>{widths[4]}}"
         f"  {f:<{widths[5]}}  {g}"
         for a, b, c, d, e, f, g in table
-    )
+    ]
+    silent = [f"  {identity}  {name}" for identity, lines, *_, name in rows if lines == 0]
+    if silent:
+        said += ["", "Nothing has arrived yet from these. What to look at is in docs/tokens.md:", *silent]
+    return "\n".join(said)
 
 
 def read_lines(given: str) -> tuple[str, Int8Range]:
@@ -107,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
     sender = commands.add_parser("make-sender", help="make a sender and print its token, this once")
     sender.add_argument("kind", choices=tokens.KINDS, help="what sends with it")
     sender.add_argument("name", help='a name for people, such as "the web server"')
+    renew = commands.add_parser("renew-token", help="give a sender a new token and print it; the old one is refused")
+    renew.add_argument("sender", help="the sender's identity, as status shows it")
     commands.add_parser("follow", help="keep the table Cloud reads from up to date, until stopped")
     again = commands.add_parser(
         "rebuild",
@@ -161,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
                 left_out = conn.execute("SELECT sender, lines FROM left_out ORDER BY sender, lines").fetchall()
             elif args.command == "status":
                 table = status(conn)
+            elif args.command == "renew-token":
+                token = renew_token(conn, args.sender)
             else:
                 token = make_sender(conn, args.kind, name)
     except psycopg.Error as error:
@@ -168,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(error, psycopg.errors.UndefinedTable):
             print("Set the database up first: halyard-cloud setup", file=sys.stderr)
         return 1
-    except LookupError as error:
+    except (LookupError, Refused) as error:
         print(f"halyard-cloud: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
@@ -186,6 +222,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Left out: {records.describe(sender, lines)}", file=sys.stderr)
     else:
         identity = token.partition(".")[0]
-        print(f"Made the sender {identity}. Its token follows, and is not shown again:", file=sys.stderr)
+        if args.command == "make-sender":
+            print(f"Made the sender {identity}.", file=sys.stderr)
+        else:
+            print(f"Made a new token for {identity}. The old one is refused from now on.", file=sys.stderr)
         print(token)
     return 0

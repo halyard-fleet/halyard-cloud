@@ -7,6 +7,7 @@ as they are meant to be.
 """
 
 import hashlib
+import itertools
 import subprocess
 
 import psycopg
@@ -95,9 +96,11 @@ def client(owner):
 def make_sender(owner, capsys):
     """Makes a sender with the command and gives back its identity and secret."""
 
-    def make(kind="beacon", name="a web server"):
+    numbers = itertools.count(1)
+
+    def make(kind="beacon", name=None):
         capsys.readouterr()
-        assert cli.main(["make-sender", kind, name]) == 0
+        assert cli.main(["make-sender", kind, name or f"web server {next(numbers)}"]) == 0
         identity, _, secret = capsys.readouterr().out.strip().partition(".")
         return identity, secret
 

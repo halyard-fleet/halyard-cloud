@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -66,7 +67,8 @@ class Install(Project):
             while conn.execute("SELECT max(id) > (SELECT read_to FROM follower) FROM log").fetchone()[0]:
                 assert time.monotonic() < end, "the follower does not read the log"
                 time.sleep(0.1)
-        table = [line.split() for line in self.run("make", "status").stdout.splitlines()]
+        said, _, _ = self.run("make", "status").stdout.partition("\n\n")
+        table = [line.split() for line in said.splitlines()]
         assert table[0][:4] == ["SENDER", "LINES", "RECORDS", "UNREADABLE"]
         return {row[0]: tuple(map(int, row[1:4])) for row in table[1:]}
 
@@ -222,6 +224,80 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
 
     for secret in (OWNER, RECEIVER, FOLLOWER, token.partition(".")[2]):
         assert secret not in said.read_text()
+
+
+def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
+    def make(*arguments):
+        done = subprocess.run(["make", *arguments], cwd=ROOT, env=install.env, capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr
+
+    install.make("bootstrap-up")
+    # A name and a path that a shell would take apart.
+    name, file = 'the "web" server\'s; echo no', tmp_path / "a folder's" / "web server.token"
+    sender = ("sender", "kind=beacon", f"name={name}", f"file={file}")
+
+    # Where the token has nowhere to go, no sender is made.
+    code, said = make(*sender)
+    assert code != 0 and install.status() == {}, said
+    file.parent.mkdir()
+    file.write_text("something else")
+    code, said = make(*sender)
+    assert code != 0 and "is there already" in said and install.status() == {}
+    assert file.read_text() == "something else"
+    file.unlink()
+
+    code, said = make(*sender)
+    assert code == 0, said
+    token = file.read_text().removesuffix("\n")
+    identity, _, secret = token.partition(".")
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert f"Made the sender {identity}." in said and secret not in said
+    # It says what comes next.
+    assert str(file) in said and "docs/tokens.md" in said and "make status" in said
+    assert f"  {identity}  {name}\n" in make("status")[1].partition("Nothing has arrived yet")[2]
+    assert install.send(token, b'{"id":"1"}') == {"sender": identity, "kept": 1}
+    assert "Nothing has arrived yet" not in make("status")[1]
+
+    # The same once more makes no second one, and leaves no empty file.
+    again = tmp_path / "again.token"
+    code, said = make("sender", "kind=beacon", f"name={name}", f"file={again}")
+    assert code != 0 and f"make renew-token sender={identity} file=PATH" in said
+    assert not again.exists()
+
+    code, said = make("renew-token", f"sender={identity}", f"file={again}")
+    assert code == 0, said
+    new = again.read_text().removesuffix("\n")
+    assert stat.S_IMODE(again.stat().st_mode) == 0o600
+    assert new.partition(".")[0] == identity and new.partition(".")[2] not in said
+    assert install.send(token, b'{"id":"2"}') == {"error": "the token is refused"}
+    assert install.send(new, b'{"id":"2"}') == {"sender": identity, "kept": 1}
+    assert install.status() == {identity: (2, 2, 0)}
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        ("sender", "kind=beacon", "name=a web server"),
+        ("sender", "kind=beacon", "file=x"),
+        ("sender", "name=a web server", "file=x"),
+        ("renew-token", "file=x"),
+        ("renew-token", "sender=x"),
+    ],
+)
+def test_a_command_that_misses_something_says_what_it_takes(tmp_path, given):
+    shutil.copy(ROOT / "Makefile", tmp_path)
+    env = {name: value for name, value in os.environ.items() if name not in ("kind", "name", "file", "sender")}
+    done = subprocess.run(["make", *given], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    assert done.returncode != 0
+    assert f"Give all of these: make {given[0]} " in done.stderr
+    assert [each.name for each in tmp_path.iterdir()] == ["Makefile"]
+
+
+def test_docker_keeps_no_log_of_what_a_command_prints(install):
+    # It may be a token.
+    config = json.loads(install.compose("--profile", "*", "config", "--format", "json"))
+    assert config["services"]["cloud"]["logging"] == {"driver": "none"}
 
 
 def test_all_data_is_in_a_volume_with_a_name(install):
