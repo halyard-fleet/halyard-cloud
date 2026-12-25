@@ -240,6 +240,15 @@ def test_a_time_that_cannot_be_read_is_none_and_the_arrival_is_not_put_in_its_pl
 # Following the log
 
 
+def test_a_time_to_the_nanosecond_is_read(add, follow, table):
+    # As Beacon writes it. PostgreSQL keeps it to the nearest microsecond.
+    add(line(time="2026-03-04T10:15:02.523636925Z"))
+
+    follow()
+
+    assert [row[3] for row in table()] == [datetime(2026, 3, 4, 10, 15, 2, 523637, tzinfo=UTC)]
+
+
 def test_what_was_read_is_not_read_again(add, follow, owner, table):
     add(line("1"), line("2"))
     follow()
@@ -483,7 +492,7 @@ def test_lines_that_are_badly_written_are_refused(lines):
 
 def test_the_status_of_each_sender(add, put_sender, follow, owner, capsys):
     add(line("1", time=at(1)), line("1", time=at(2)), line("2"), b"no record", b"nor this", sender="one")
-    add(line("1"), b"left out, and so not read", sender="another-sender")
+    add(line("1", time="yesterday"), b"left out, and so not read", sender="another-sender")
     put_sender("silent", "a secret")
     owner.execute("INSERT INTO left_out (sender, lines) VALUES ('another-sender', '[7,7]')")
     owner.execute("UPDATE log SET arrived_at = '2026-03-04T13:15:02.9+03:00'::timestamptz - (id % 5) * interval '1 day'")
@@ -497,10 +506,10 @@ def test_the_status_of_each_sender(add, put_sender, follow, owner, capsys):
     assert cli.main(["status"]) == 0
 
     assert capsys.readouterr().out == (
-        "SENDER          LINES  RECORDS  UNREADABLE  LAST ARRIVAL          NAME\n"
-        "another-sender      3        1           0  2026-03-05T00:00:00Z  put by a test\n"
-        "one                 5        2           2  2026-03-04T10:15:02Z  a web server\n"
-        "silent              0        0           0  never                 put by a test\n"
+        "SENDER          LINES  RECORDS  UNREADABLE  NO TIME  LAST ARRIVAL          NAME\n"
+        "another-sender      3        1           0        1  2026-03-05T00:00:00Z  put by a test\n"
+        "one                 5        2           2        1  2026-03-04T10:15:02Z  a web server\n"
+        "silent              0        0           0        0  never                 put by a test\n"
     )
 
 

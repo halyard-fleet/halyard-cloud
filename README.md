@@ -97,9 +97,10 @@ make status
 ```
 
 It prints a line for each: how many lines of its the log holds, how many records the table holds, how
-many of its lines were read and are no record, and when the last one arrived, in UTC. A line that the
-follower has not read yet, or that is left out, is in the first count only. Which lines are no record
-is in the table `unreadable`, by their ids in `log`.
+many of its lines were read and are no record, how many of its records have no time, as they give
+none or one that cannot be read, and when the last line arrived, in UTC. A line that the follower has
+not read yet, or that is left out, is in the first count only. Which lines are no record is in the
+table `unreadable`, by their ids in `log`.
 
 ## The request and the answer
 
