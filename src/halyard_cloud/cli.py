@@ -1,9 +1,15 @@
 """The operator's commands.
 
-    halyard-cloud make-tables
+    halyard-cloud setup
     halyard-cloud make-sender {beacon,fleet} NAME
     halyard-cloud follow
     halyard-cloud rebuild [--leave-out LINES] [--put-back LINES]
+    halyard-cloud status
+
+`setup` brings the database up to date, whatever it finds there, and gives the
+two roles the passwords in HALYARD_CLOUD_RECEIVER_PASSWORD and
+HALYARD_CLOUD_FOLLOWER_PASSWORD. `make bootstrap-up` runs it, so what a new
+version needs done to an install belongs there.
 
 `follow` keeps the table Cloud reads from up to date, and connects as the
 follower's role, at the address in HALYARD_CLOUD_FOLLOWER_DATABASE_URL. The
@@ -15,20 +21,20 @@ import argparse
 import os
 import re
 import sys
-from importlib import resources
+from datetime import UTC
 
 import psycopg
 from psycopg.types.range import Int8Range
 
-from halyard_cloud import records, tokens
+from halyard_cloud import database, records, tokens
 
 OWNER_URL = "HALYARD_CLOUD_OWNER_DATABASE_URL"
 
-
-def make_tables(conn: psycopg.Connection) -> None:
-    """Make Cloud's tables, and say what each role may do."""
-    schema = resources.files("halyard_cloud").joinpath("schema.sql").read_text()
-    conn.execute(schema)
+# Where `setup` finds the password each role is to have.
+PASSWORDS = {
+    database.RECEIVER: "HALYARD_CLOUD_RECEIVER_PASSWORD",
+    database.FOLLOWER: "HALYARD_CLOUD_FOLLOWER_PASSWORD",
+}
 
 
 def make_sender(conn: psycopg.Connection, kind: str, name: str) -> str:
@@ -39,6 +45,30 @@ def make_sender(conn: psycopg.Connection, kind: str, name: str) -> str:
         (identity, tokens.digest(secret.encode("ascii")), kind, name),
     )
     return f"{identity}.{secret}"
+
+
+def status(conn: psycopg.Connection) -> str:
+    """What each sender has sent, one line a sender."""
+    rows = conn.execute(
+        """
+        SELECT identity, coalesce(lines, 0), coalesce(records, 0), coalesce(unreadable, 0), last, name
+        FROM senders
+        LEFT JOIN (SELECT sender, count(*) AS lines, max(arrived_at) AS last FROM log GROUP BY sender) AS a
+            ON a.sender = identity
+        LEFT JOIN (SELECT sender, count(*) AS records FROM records GROUP BY sender) AS b ON b.sender = identity
+        LEFT JOIN (SELECT sender, count(*) AS unreadable FROM unreadable GROUP BY sender) AS c ON c.sender = identity
+        ORDER BY identity
+        """
+    ).fetchall()
+    table = [("SENDER", "LINES", "RECORDS", "UNREADABLE", "LAST ARRIVAL", "NAME")]
+    for identity, lines, count, unreadable, last, name in rows:
+        when = f"{last.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}" if last else "never"
+        table.append((identity, str(lines), str(count), str(unreadable), when, name))
+    widths = [max(len(row[column]) for row in table) for column in range(5)]
+    return "\n".join(
+        f"{a:<{widths[0]}}  {b:>{widths[1]}}  {c:>{widths[2]}}  {d:>{widths[3]}}  {e:<{widths[4]}}  {f}"
+        for a, b, c, d, e, f in table
+    )
 
 
 def read_lines(given: str) -> tuple[str, Int8Range]:
@@ -61,7 +91,14 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("make-tables", help="make Cloud's tables; where they are there already, change nothing")
+    commands.add_parser(
+        "setup",
+        help="bring the database up to date: its roles, tables and rights",
+        description=(
+            "Bring the database up to date, whatever is there: roles, tables and rights. Where it is up to"
+            f" date, change nothing. The two roles get the passwords in {' and '.join(PASSWORDS.values())}."
+        ),
+    )
     sender = commands.add_parser("make-sender", help="make a sender and print its token, this once")
     sender.add_argument("kind", choices=tokens.KINDS, help="what sends with it")
     sender.add_argument("name", help='a name for people, such as "the web server"')
@@ -82,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         "--put-back", metavar="LINES", type=read_lines, action="append", default=[],
         help="no longer leave out what was left out in the same words; may be given more than once",
     )
+    commands.add_parser(
+        "status", help="for each sender: lines in the log, records, lines that are no record, and the last arrival"
+    )
     args = parser.parse_args(argv)
 
     name = ""
@@ -89,10 +129,13 @@ def main(argv: list[str] | None = None) -> int:
         name = args.name.strip()
         if not name:
             parser.error("the name is empty")
-    variable = records.FOLLOWER_URL if args.command == "follow" else OWNER_URL
-    url = os.environ.get(variable)
-    if not url:
-        parser.error(f"{variable} is not set")
+    needed = [records.FOLLOWER_URL if args.command == "follow" else OWNER_URL]
+    if args.command == "setup":
+        needed += PASSWORDS.values()
+    for variable in needed:
+        if not os.environ.get(variable):
+            parser.error(f"{variable} is not set")
+    url = os.environ[needed[0]]
 
     token = None
     try:
@@ -102,19 +145,19 @@ def main(argv: list[str] | None = None) -> int:
                 records.follow(conn)
         # Leaving the block commits; a token is printed only after that.
         with psycopg.connect(url) as conn:
-            if args.command == "make-tables":
-                make_tables(conn)
+            if args.command == "setup":
+                done = database.set_up(conn, {role: os.environ[variable] for role, variable in PASSWORDS.items()})
             elif args.command == "rebuild":
                 read_to, count = records.rebuild(conn, args.leave_out, args.put_back)
                 left_out = conn.execute("SELECT sender, lines FROM left_out ORDER BY sender, lines").fetchall()
+            elif args.command == "status":
+                table = status(conn)
             else:
                 token = make_sender(conn, args.kind, name)
     except psycopg.Error as error:
         print(f"halyard-cloud: {error}", file=sys.stderr)
-        if isinstance(error, psycopg.errors.UndefinedObject):
-            print("Make the two roles before the tables; the README says how.", file=sys.stderr)
         if isinstance(error, psycopg.errors.UndefinedTable):
-            print("Make the tables first: halyard-cloud make-tables", file=sys.stderr)
+            print("Set the database up first: halyard-cloud setup", file=sys.stderr)
         return 1
     except LookupError as error:
         print(f"halyard-cloud: {error}", file=sys.stderr)
@@ -122,8 +165,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
 
-    if args.command == "make-tables":
-        print("The tables are there.", file=sys.stderr)
+    if args.command == "setup":
+        for what in done:
+            print(f"halyard-cloud: {what}", file=sys.stderr)
+        print("The database is up to date.", file=sys.stderr)
+    elif args.command == "status":
+        print(table)
     elif args.command == "rebuild":
         print(f"Built the table again from the log, up to line {read_to}. Records: {count}.", file=sys.stderr)
         for sender, lines in left_out:

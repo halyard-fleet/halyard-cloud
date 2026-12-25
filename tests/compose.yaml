@@ -1,0 +1,12 @@
+# Laid over compose.yaml by test_bootstrap.py, so that the tests' own install
+# stands beside a developer's: an image of its own, and any port that is free.
+services:
+  db:
+    ports: !override ["127.0.0.1::5432"]
+  receiver:
+    image: halyard-cloud-test
+    ports: !override ["127.0.0.1::8765"]
+  follower:
+    image: halyard-cloud-test
+  cloud:
+    image: halyard-cloud-test

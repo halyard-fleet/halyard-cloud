@@ -1,12 +1,13 @@
 """The table Cloud reads from: what keeps it up to date, and what builds it again.
 
 The log holds every line that arrived. `records` holds one row for a sender
-and a record's id: that record's latest state. The follower reads the log in
-order and writes the table; building it again reads the same lines the same way
-from the first, so both give the same table.
+and a record's id: that record's latest state. `unreadable` holds which lines
+are no record. The follower reads the log in
+order and writes the two; building them again reads the same lines the same way
+from the first, so both give the same.
 
 What a line says is untrusted, and one that cannot be read stops nothing: it
-stays in the log and goes no further.
+stays in the log, is counted, and goes no further.
 
 The follower connects as a role of its own, at the address in
 HALYARD_CLOUD_FOLLOWER_DATABASE_URL.
@@ -66,6 +67,9 @@ WITH read AS MATERIALIZED (
         END AS time
     FROM read
     WHERE jsonb_typeof(record -> 'id') = 'string' AND char_length(record ->> 'id') BETWEEN 1 AND 128
+), others AS (
+    INSERT INTO unreadable (log_id, sender)
+    SELECT log_id, sender FROM read WHERE log_id NOT IN (SELECT log_id FROM known)
 )
 INSERT INTO records (sender, id, kind, time, record, log_id)
 SELECT DISTINCT ON (known.sender, known.id)
@@ -149,6 +153,7 @@ def rebuild(
             raise LookupError(f"{describe(sender, lines)}: not left out, so there is nothing to put back")
 
     conn.execute("DELETE FROM records")
+    conn.execute("DELETE FROM unreadable")
     after = 0
     while after < read_to:
         after = _write_batch(conn, after, read_to)
@@ -169,29 +174,33 @@ def _write_batch(conn: psycopg.Connection, after: int, to: int) -> int:
     The answer is the line it got to.
     """
     rows = conn.execute(_READ, (after, to, BATCH)).fetchall()
-    lines = []
-    for log_id, sender, line in rows:
-        try:
-            text = line.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        # A zero byte is in no JSON, and PostgreSQL takes none in a text.
-        if "\0" not in text:
-            lines.append((log_id, sender, text))
-    if lines:
-        _write(conn, lines)
+    if rows:
+        _write(conn, [(log_id, sender, _text(line)) for log_id, sender, line in rows])
     return rows[-1][0] if len(rows) == BATCH else to
 
 
-def _write(conn: psycopg.Connection, lines: list[tuple[int, str, str]]) -> None:
+def _text(line: bytes) -> str | None:
+    """A line as text, or None where it is none that PostgreSQL would take."""
+    try:
+        text = line.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    # A zero byte is in no JSON either.
+    return None if "\0" in text else text
+
+
+def _write(conn: psycopg.Connection, lines: list[tuple[int, str, str | None]]) -> None:
     try:
         with conn.transaction():
             conn.execute(_WRITE, [list(column) for column in zip(*lines)])
     except psycopg.errors.StatementTooComplex:
         # A line nested deeper than PostgreSQL can follow. It is the one thing
         # that is an error there and not an answer that the line is no JSON, so
-        # the line is looked for by halves, and passed over.
-        if len(lines) > 1:
+        # the line is looked for by halves, and taken as one with no text.
+        if len(lines) == 1:
+            [(log_id, sender, _)] = lines
+            _write(conn, [(log_id, sender, None)])
+        else:
             half = len(lines) // 2
             _write(conn, lines[:half])
             _write(conn, lines[half:])

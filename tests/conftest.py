@@ -12,40 +12,49 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from halyard_cloud import cli, receiver, records
+from halyard_cloud import cli, database, receiver, records
 
-# What compose.yaml and dev/roles.sql set up.
+# What compose.yaml gives it: the address, and the passwords for development.
 SERVER = "127.0.0.1:54320"
 OWNER = f"postgresql://halyard_cloud:halyard_cloud@{SERVER}/"
 RECEIVER = f"postgresql://halyard_cloud_receiver:halyard_cloud_receiver@{SERVER}/"
 FOLLOWER = f"postgresql://halyard_cloud_follower:halyard_cloud_follower@{SERVER}/"
 DATABASE = "halyard_cloud_test"
+PASSWORDS = {database.RECEIVER: "halyard_cloud_receiver", database.FOLLOWER: "halyard_cloud_follower"}
 
 
 @pytest.fixture(scope="session")
-def database():
-    """The tests' own database, made anew, with Cloud's tables in it."""
+def server():
+    """The server, as the owner, who may make databases and roles there."""
     try:
         server = psycopg.connect(OWNER + "halyard_cloud", autocommit=True, connect_timeout=5)
     except psycopg.OperationalError:
-        pytest.exit(f"PostgreSQL does not answer at {SERVER}. Start it with: docker compose up -d --wait", 1)
+        pytest.exit(f"PostgreSQL does not answer at {SERVER}. Start it with: docker compose up -d --wait db", 1)
     with server:
-        server.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
-        server.execute(f"CREATE DATABASE {DATABASE}")
-        with psycopg.connect(OWNER + DATABASE) as conn:
-            cli.make_tables(conn)
-        yield
-        server.execute(f"DROP DATABASE {DATABASE} WITH (FORCE)")
+        yield server
+
+
+@pytest.fixture(scope="session")
+def own_database(server):
+    """The tests' own database, made anew, and set up."""
+    server.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+    server.execute(f"CREATE DATABASE {DATABASE}")
+    with psycopg.connect(OWNER + DATABASE) as conn:
+        database.set_up(conn, PASSWORDS)
+    yield
+    server.execute(f"DROP DATABASE {DATABASE} WITH (FORCE)")
 
 
 @pytest.fixture(autouse=True)
-def owner(database, monkeypatch):
+def owner(own_database, monkeypatch):
     """The owner's connection, on empty tables, with the programs pointed at them."""
     monkeypatch.setenv(cli.OWNER_URL, OWNER + DATABASE)
     monkeypatch.setenv(receiver.RECEIVER_URL, RECEIVER + DATABASE)
     monkeypatch.setenv(records.FOLLOWER_URL, FOLLOWER + DATABASE)
+    for role, variable in cli.PASSWORDS.items():
+        monkeypatch.setenv(variable, PASSWORDS[role])
     with psycopg.connect(OWNER + DATABASE, autocommit=True) as conn:
-        conn.execute("TRUNCATE log, senders, records, left_out RESTART IDENTITY")
+        conn.execute("TRUNCATE log, senders, records, unreadable, left_out RESTART IDENTITY")
         conn.execute("UPDATE follower SET read_to = 0")
         yield conn
 

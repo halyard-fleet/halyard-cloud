@@ -1,17 +1,21 @@
-# PostgreSQL for development and for the tests. Nothing here is for a server:
-# the passwords are no secret and the port is open to this machine only.
+# All of Halyard Cloud on one machine. `make bootstrap-up` builds it, sets it
+# up and starts it.
+#
+# The passwords come from the environment, or from a file named .env beside
+# this one. The ones written here are for development, and are no secret. Every
+# port is open to this machine only.
 services:
   db:
     image: postgres:18-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: halyard_cloud
-      POSTGRES_PASSWORD: halyard_cloud
+      POSTGRES_PASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:-halyard_cloud}
       POSTGRES_DB: halyard_cloud
     ports:
       - "127.0.0.1:54320:5432"
     volumes:
       - db:/var/lib/postgresql
-      - ./dev/roles.sql:/docker-entrypoint-initdb.d/roles.sql:ro
     healthcheck:
       # Over TCP: while the database is first being made it answers on its
       # socket only, and is not ready yet.
@@ -19,6 +23,55 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+
+  receiver:
+    image: halyard-cloud
+    # Built here, and never looked for in a registry.
+    pull_policy: never
+    restart: unless-stopped
+    entrypoint: ["uvicorn", "halyard_cloud.receiver:app", "--host", "0.0.0.0", "--port", "8765"]
+    environment:
+      HALYARD_CLOUD_RECEIVER_DATABASE_URL: postgresql://halyard_cloud_receiver@db/halyard_cloud
+      PGPASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:-halyard_cloud_receiver}
+    ports:
+      - "127.0.0.1:8765:8765"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  follower:
+    image: halyard-cloud
+    pull_policy: never
+    restart: unless-stopped
+    # Passes on the signal to stop, which a container's first process ignores.
+    init: true
+    command: ["follow"]
+    environment:
+      HALYARD_CLOUD_FOLLOWER_DATABASE_URL: postgresql://halyard_cloud_follower@db/halyard_cloud
+      PGPASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:-halyard_cloud_follower}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # The commands, as the database's owner. It is not started with the rest:
+  # docker compose run --rm cloud COMMAND
+  cloud:
+    build: .
+    image: halyard-cloud
+    profiles: [commands]
+    environment:
+      HALYARD_CLOUD_OWNER_DATABASE_URL: postgresql://halyard_cloud@db/halyard_cloud
+      PGPASSWORD: ${HALYARD_CLOUD_OWNER_PASSWORD:-halyard_cloud}
+      HALYARD_CLOUD_RECEIVER_PASSWORD: ${HALYARD_CLOUD_RECEIVER_PASSWORD:-halyard_cloud_receiver}
+      HALYARD_CLOUD_FOLLOWER_PASSWORD: ${HALYARD_CLOUD_FOLLOWER_PASSWORD:-halyard_cloud_follower}
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   db:
