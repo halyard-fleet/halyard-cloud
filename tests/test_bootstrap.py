@@ -10,6 +10,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import time
@@ -145,6 +147,81 @@ def test_from_nothing_and_again_and_the_fast_one(install):
         assert secret not in logs
 
 
+def test_the_receiver_from_a_checkout(tmp_path, install):
+    install.make("bootstrap-up")
+    token, identity = make_sender(install)
+    container = install.compose("ps", "-q", "receiver")
+
+    # A checkout to change the code of, with the passwords in its .env and nowhere else.
+    checkout = tmp_path / "checkout"
+    shutil.copytree(ROOT, checkout, ignore=shutil.ignore_patterns(".*", "__pycache__", "tests"))
+    shutil.copy(ROOT / ".python-version", checkout)
+    (checkout / ".env").write_text(
+        f'HALYARD_CLOUD_OWNER_PASSWORD="{OWNER}"\n'
+        f"HALYARD_CLOUD_RECEIVER_PASSWORD='{RECEIVER}'\n"
+        f"HALYARD_CLOUD_FOLLOWER_PASSWORD='{FOLLOWER}'\n"
+    )
+    env = {name: value for name, value in install.env.items() if not name.startswith("HALYARD_CLOUD_")}
+    env["COMPOSE_FILE"] = f"{checkout}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/v1/records"
+    said = tmp_path / "said"
+
+    def refusal():
+        """What it answers without a token, or None where nothing answers."""
+        try:
+            return httpx2.post(url).json()["error"]
+        except httpx2.TransportError:
+            return None
+
+    def wait_for(answer):
+        end = time.monotonic() + 60
+        while refusal() != answer:
+            assert time.monotonic() < end and dev_api.poll() is None, said.read_text()
+            time.sleep(0.1)
+
+    with said.open("w") as output:
+        # In a process group of its own, as in a terminal, where Ctrl-C reaches all of it.
+        dev_api = subprocess.Popen(
+            ["make", "dev-api", f"port={port}"],
+            cwd=checkout,
+            env=env,
+            stdout=output,
+            stderr=output,
+            start_new_session=True,
+        )
+    try:
+        wait_for("the token is refused")
+        # It is there in the container's place, and what it takes goes into the same database.
+        assert install.compose("ps", "-q", "receiver") == ""
+        answer = httpx2.post(url, content=b'{"id":"1"}', headers={"Authorization": f"Bearer {token}"})
+        assert answer.json() == {"sender": identity, "kept": 1}
+        assert install.status() == {identity: (1, 1, 0)}
+
+        # It is the checkout's code, and a change of it is there without a new start.
+        code = checkout / "src/halyard_cloud/receiver.py"
+        code.write_text(code.read_text().replace("the token is refused", "changed"))
+        wait_for("changed")
+
+        os.killpg(dev_api.pid, signal.SIGINT)
+        dev_api.wait(timeout=15)
+        assert refusal() is None
+    finally:
+        if dev_api.poll() is None:
+            os.killpg(dev_api.pid, signal.SIGKILL)
+            dev_api.wait()
+
+    # The one in the container is brought back, and is the one it was.
+    install.make("bootstrap-up-fast")
+    assert install.compose("ps", "-q", "receiver") == container
+    assert install.send(token, b'{"id":"2"}') == {"sender": identity, "kept": 1}
+
+    for secret in (OWNER, RECEIVER, FOLLOWER, token.partition(".")[2]):
+        assert secret not in said.read_text()
+
+
 def test_all_data_is_in_a_volume_with_a_name(install):
     install.make("bootstrap-up")
 
@@ -217,7 +294,7 @@ def test_a_checkout_in_another_folder_is_the_same_install(elsewhere):
 
 
 @pytest.mark.parametrize("missing", ["OWNER", "RECEIVER", "FOLLOWER"])
-@pytest.mark.parametrize("target", ["bootstrap-up", "bootstrap-up-fast"])
+@pytest.mark.parametrize("target", ["bootstrap-up", "bootstrap-up-fast", "dev-api"])
 def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missing):
     # A checkout with no .env, where a developer's own has one.
     for name in ("compose.yaml", "Makefile"):
