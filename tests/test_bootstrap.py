@@ -39,7 +39,8 @@ class Install(Project):
         )
 
     def make(self, target):
-        done = self.run("make", target)
+        # A port that no `make dev-api` of a developer's own can have.
+        done = self.run("make", target, "port=0")
         return done.stdout + done.stderr
 
     def owner(self):
@@ -209,6 +210,18 @@ def test_the_receiver_from_a_checkout(tmp_path, install):
         code.write_text(code.read_text().replace("the token is refused", "changed"))
         wait_for("changed")
 
+        # Whatever would start another receiver says so in one line, beside make's own, and begins nothing.
+        running = install.containers()
+        for target in ("bootstrap-up", "bootstrap-up-fast", "dev-api"):
+            done = subprocess.run(
+                ["make", target, f"port={port}"], cwd=ROOT, env=install.env, capture_output=True, text=True
+            )
+            assert done.returncode != 0 and done.stdout == ""
+            line, makes_own = done.stderr.splitlines()
+            assert line == f"make dev-api is running. End it with Ctrl-C, then run make {target} again."
+            assert makes_own.startswith("make: ***")
+        assert install.containers() == running and refusal() == "changed"
+
         os.killpg(dev_api.pid, signal.SIGINT)
         dev_api.wait(timeout=15)
         assert refusal() is None
@@ -273,6 +286,15 @@ def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
     assert install.send(new, b'{"id":"2"}') == {"sender": identity, "kept": 1}
     assert install.status() == {identity: (2, 2, 0)}
 
+    # One that was never used can go, and this one cannot.
+    unused = tmp_path / "unused.token"
+    assert make("sender", "kind=fleet", "name=unused", f"file={unused}")[0] == 0
+    code, said = make("remove-sender", f"sender={unused.read_text().partition('.')[0]}")
+    assert code == 0, said
+    code, said = make("remove-sender", f"sender={identity}")
+    assert code != 0 and "has sent lines, so it is not removed" in said
+    assert install.status() == {identity: (2, 2, 0)}
+
 
 @pytest.mark.parametrize(
     "given",
@@ -282,6 +304,7 @@ def test_a_sender_is_made_and_its_token_renewed(tmp_path, install):
         ("sender", "name=a web server", "file=x"),
         ("renew-token", "file=x"),
         ("renew-token", "sender=x"),
+        ("remove-sender",),
     ],
 )
 def test_a_command_that_misses_something_says_what_it_takes(tmp_path, given):
@@ -381,7 +404,7 @@ def test_nothing_is_done_without_the_passwords(tmp_path, install, target, missin
     env = {**install.env, "COMPOSE_FILE": f"{tmp_path}/compose.yaml{os.pathsep}{ROOT}/tests/compose.yaml"}
     del env[variable]
 
-    done = subprocess.run(["make", target], cwd=tmp_path, env=env, capture_output=True, text=True)
+    done = subprocess.run(["make", target, "port=0"], cwd=tmp_path, env=env, capture_output=True, text=True)
 
     assert done.returncode != 0
     assert f"required variable {variable} is missing a value: see Passwords in README.md" in done.stderr

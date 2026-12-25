@@ -1,4 +1,4 @@
-"""Senders: the table, and the commands that make one and renew its token."""
+"""Senders: the table, and the commands that make one, renew its token and remove it."""
 
 import hashlib
 import re
@@ -104,12 +104,44 @@ def test_a_new_token_takes_the_place_of_the_old_one(owner, client, make_sender, 
     assert log() == [(identity, b'{"id":"1"}'), (identity, b'{"id":"1"}'), (other, b'{"id":"1"}')]
 
 
-def test_a_sender_there_is_not_gets_no_token_and_what_was_given_is_not_repeated(owner, make_sender, capsys):
+def test_a_sender_that_has_sent_nothing_is_removed(owner, client, make_sender, capsys):
+    identity, secret = make_sender()
+    other, _ = make_sender()
+    # That its lines are to be left out goes with it.
+    assert cli.main(["rebuild", "--leave-out", identity, "--leave-out", other]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["remove-sender", identity]) == 0
+
+    assert f"Removed the sender {identity}." in capsys.readouterr().err
+    assert owner.execute("SELECT identity FROM senders").fetchall() == [(other,)]
+    assert owner.execute("SELECT sender FROM left_out").fetchall() == [(other,)]
+    headers = {"Authorization": f"Bearer {identity}.{secret}"}
+    assert client.post("/v1/records", content=b"", headers=headers).status_code == 401
+
+
+def test_a_sender_that_has_sent_a_line_is_not_removed(owner, make_sender, log, capsys):
+    identity, _ = make_sender()
+    assert cli.main(["rebuild", "--leave-out", identity]) == 0
+    owner.execute("INSERT INTO log (sender, line) VALUES (%s, 'no record')", (identity,))
+    capsys.readouterr()
+
+    assert cli.main(["remove-sender", identity]) == 1
+
+    said = capsys.readouterr().err
+    assert f"{identity} has sent lines, so it is not removed." in said and "docs/tokens.md" in said
+    assert owner.execute("SELECT identity FROM senders").fetchall() == [(identity,)]
+    assert owner.execute("SELECT sender FROM left_out").fetchall() == [(identity,)]
+    assert log() == [(identity, b"no record")]
+
+
+@pytest.mark.parametrize("command", ["renew-token", "remove-sender"])
+def test_where_there_is_no_such_sender_what_was_given_is_not_repeated(owner, make_sender, capsys, command):
     identity, secret = make_sender()
     before = owner.execute("SELECT senders::text FROM senders").fetchall()
 
     # A whole token, where its identity was asked for.
-    assert cli.main(["renew-token", f"{identity}.{secret}"]) == 1
+    assert cli.main([command, f"{identity}.{secret}"]) == 1
 
     printed = capsys.readouterr()
     assert printed.out == ""

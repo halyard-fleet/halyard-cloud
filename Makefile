@@ -1,8 +1,16 @@
-.PHONY: bootstrap-up bootstrap-up-fast dev-api renew-token sender status
+.PHONY: bootstrap-up bootstrap-up-fast dev-api remove-sender renew-token sender status
 
 # Docker would note the time of each build in the image, which makes it another
 # image every time, and the receiver would be replaced where nothing changed.
 export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
+
+# One receiver has the port at a time. Where that is one `make dev-api` runs,
+# whatever would start another says so, and begins nothing. The brackets keep
+# this from finding itself.
+port = 8765
+dev_api = halyard_cloud.receiver:app --port $(port) --reload
+no_dev_api = @if pgrep -f '[u]vicorn $(dev_api)' >/dev/null; then echo "$(is_running)" >&2; exit 1; fi
+is_running = make dev-api is running. End it with Ctrl-C, then run make $@ again.
 
 # The one command: whatever is there, all of Cloud is up afterwards and as this
 # checkout has it. It needs Docker and make, and may be run at any time.
@@ -16,8 +24,9 @@ export BUILDX_NO_DEFAULT_ATTESTATIONS := 1
 # removes data.
 #
 # PostgreSQL's image takes the owner's password when the database is first made
-# and never again, so the third line sets the one that is given now.
+# and never again, so the line after it sets the one that is given now.
 bootstrap-up:
+	$(no_dev_api)
 	docker compose build cloud
 	docker compose up -d --wait db
 	printf '%s\n' '\getenv password POSTGRES_PASSWORD' "ALTER ROLE halyard_cloud PASSWORD :'password';" | \
@@ -28,6 +37,7 @@ bootstrap-up:
 
 # Start what is installed, as it is: nothing is built, set up or replaced.
 bootstrap-up-fast:
+	$(no_dev_api)
 	docker compose up -d --wait --no-build --no-recreate
 
 # The receiver from the code of this checkout, started again when the code
@@ -37,13 +47,16 @@ bootstrap-up-fast:
 #
 # Compose reads the passwords, as it does for the rest, and the receiver is
 # given its own only.
-port = 8765
 dev-api:
+	$(no_dev_api)
 	docker compose up -d --wait --no-build --no-recreate db follower
 	docker compose stop receiver
 	HALYARD_CLOUD_RECEIVER_DATABASE_URL="postgresql://halyard_cloud_receiver@$$(docker compose port db 5432)/halyard_cloud" \
 	PGPASSWORD="$$(docker compose config --environment | sed -n 's/^HALYARD_CLOUD_RECEIVER_PASSWORD=//p')" \
-		uv run --locked uvicorn halyard_cloud.receiver:app --port $(port) --reload --reload-dir src
+		uv run --locked uvicorn $(dev_api) --reload-dir src
+
+# What a command takes is given as variables, and it does nothing without them.
+all_given = @for each in $(given); do [ -n "$$each" ] || { echo 'Give all of these: $(usage)' >&2; exit 2; }; done
 
 # Make a sender, or give one a new token in place of the one it has. The token
 # goes into the file and is not shown. The file is made first, for its owner
@@ -55,7 +68,7 @@ renew-token: usage = make renew-token sender=IDENTITY file=PATH
 renew-token: given = "$$sender" "$$file"
 renew-token: command = renew-token "$$sender"
 sender renew-token:
-	@for each in $(given); do [ -n "$$each" ] || { echo 'Give all of these: $(usage)' >&2; exit 2; }; done
+	$(all_given)
 	@[ ! -e "$$file" ] || { echo "$$file is there already, and is not written over. Give another file." >&2; exit 1; }
 	@(umask 077; : > "$$file")
 	@docker compose run --rm -T cloud $(command) > "$$file" || { rm "$$file"; exit 1; }
@@ -64,6 +77,13 @@ sender renew-token:
 	@echo "Next:"
 	@echo "  1. Put that file where the sender's installation reads it: docs/tokens.md"
 	@echo "  2. See that its lines arrive: make status"
+
+# Remove a sender that has sent nothing. One that has sent a line stays.
+remove-sender: usage = make remove-sender sender=IDENTITY
+remove-sender: given = "$$sender"
+remove-sender:
+	$(all_given)
+	@docker compose run --rm -T cloud remove-sender "$$sender"
 
 # What each sender has sent, and which have sent nothing yet.
 status:
